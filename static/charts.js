@@ -627,84 +627,242 @@ function drawPositions(box, rows, withBot, limit) {
   });
 }
 
-// ------------------------------------------------------------------ N: Worst-Case (alle SL greifen / BTC-Szenario)
-let worstMove = -5;
-// scen: /api/scenario -- echte Tagesbewegungen (Schluss/Tief/Hoch) von BTC und den offenen Coins seit 2020
-function drawWorst(box, rows, market, equity, scen) {
+// ------------------------------------------------------------------ Rechnung fuer den BTC-Kanal
+// Jede Position bewegt sich um (Schluss, Tief, Hoch) %. Zuerst zaehlt der Stop (ohne SL: Liquidation, Margin weg),
+// dann das Ziel (TP), sonst ist sie zum neuen Kurs noch offen. by = Ergebnis je Bot.
+const posDir = (p) => (p.side === 'short' ? -1 : 1);
+const posAtStop = (p) => (p.sl ? (p.sl - p.entry) * p.size * posDir(p) : -(p.margin || 0));
+function playPositions(rows, mv) {
+  let res = 0; const hits = [], tps = [], by = {};
+  rows.forEach((p) => {
+    const d = posDir(p), [c, lo, hi] = mv(p);
+    const worst = p.mark * (1 + (d > 0 ? lo : hi) / 100), best = p.mark * (1 + (d > 0 ? hi : lo) / 100), np = p.mark * (1 + c / 100);
+    const hitSl = p.sl && (d > 0 ? worst <= p.sl : worst >= p.sl), hitLiq = !p.sl && p.liq && (d > 0 ? worst <= p.liq : worst >= p.liq);
+    const hitTp = !hitSl && !hitLiq && p.tp && (d > 0 ? best >= p.tp : best <= p.tp);
+    let v;
+    if (hitSl || hitLiq) { v = posAtStop(p); hits.push(p); } else if (hitTp) { v = (p.tp - p.entry) * p.size * d; tps.push(p); } else v = (np - p.entry) * p.size * d;
+    res += v; by[p.bot] = (by[p.bot] || 0) + v;
+  });
+  return { res, hits, tps, by };
+}
+// Beta eines Coins zu BTC: getrennt fuer BTC faellt / steigt (2 Jahre), sonst 30 Tage, sonst 1
+const betaFor = (scen, market) => (sym, m) => { const b = scen?.beta?.[sym]; return (m < 0 ? b?.down : b?.up) ?? market?.beta?.[sym] ?? 1; };
+// Echte Tage seit 2020, an denen BTC um etwa m % lief (± 15 %, mindestens ± 1 Punkt, wenigstens die 8 naechsten):
+// die tatsaechliche Tagesbewegung jedes offenen Coins (Schluss, Tief, Hoch) auf die Positionen gespielt
+function similarDays(rows, scen, beta, m) {
+  const B = scen?.btc || [];
+  if (!B.length) return null;
+  const w = Math.max(1, Math.abs(m) * 0.15);
+  let idx = B.map((_, i) => i).filter((i) => Math.abs(B[i] - m) <= w);
+  if (idx.length < 8) idx = B.map((_, i) => i).sort((a, b) => Math.abs(B[a] - m) - Math.abs(B[b] - m)).slice(0, 8);
+  const fb = new Set();
+  const days = idx.map((i) => ({ i, r: playPositions(rows, (p) => {
+    const c = scen.coins?.[p.symbol];
+    if (c && c.c[i] != null) return [c.c[i], c.l[i], c.h[i]];
+    fb.add(coin(p.symbol)); const r = B[i] * beta(p.symbol, B[i]); return [r, r, r];
+  }) }));
+  return { days, fallback: [...fb], btcLo: Math.min(...idx.map((i) => B[i])), btcHi: Math.max(...idx.map((i) => B[i])) };
+}
+
+// ------------------------------------------------------------------ BTC-Kanal: bei welchem BTC-Kurs welcher Bot wie viel im Plus/Minus steht
+// Ein Modell (Beta) zeichnet alles: Streifen, Nulllinie, Stops, Ziele, Betrag an der BTC-Marke. Die echten aehnlichen
+// Tage liefern nur die Streuung um diesen Betrag (Band im Chart, Spanne im Ergebnis) -- keine zweite Zahl.
+let kanalSel = 'alle', kanalProbe = null;
+function drawKanal(box, rows, market, scen, kd, equity) {
   if (!rows.length) return tooFew(box, 'Keine offene Position.');
-  const dir = (p) => (p.side === 'short' ? -1 : 1);
-  const atStop = (p) => (p.sl ? (p.sl - p.entry) * p.size * dir(p) : -(p.margin || 0));  // ohne SL: Margin weg (Liquidation)
-  const by = {};
-  rows.forEach((p) => { by[p.bot] = (by[p.bot] || 0) + atStop(p); });
-  const all = Object.values(by).reduce((s, v) => s + v, 0), now = rows.reduce((s, p) => s + (p.upnl || 0), 0);
-  const noSl = rows.filter((p) => !p.sl).length, max = Math.max(...Object.values(by).map(Math.abs), 0.01);
-  box.innerHTML = `<div class="nbox"><span class="lbl">Wenn alle ${rows.length} Stop-Losses gleichzeitig greifen</span>
-      <div><span class="nbig ${cls(all)}">${signed(all)} USDT</span> <span class="mono ${cls(all)}">${equity ? signed(all / equity * 100, 1) + ' % vom Konto' : ''}</span></div>
-      <span class="lbl">Gegenüber jetzt (offen ${signed(now)}) wären das ${signed(all - now)} USDT.${noSl ? ` ${noSl} Position${noSl > 1 ? 'en' : ''} ohne SL: dort mit Verlust der ganzen Margin gerechnet.` : ''}</span>
-      <div class="rank">${Object.entries(by).sort((a, b) => a[1] - b[1]).map(([b, v]) => `<div class="crow" style="grid-template-columns:64px minmax(0,1fr) 70px">
-        <b style="color:${botColor(b)}">${esc(b)}</b><div class="cbar fee"><i style="left:0;width:${Math.abs(v) / max * 100}%;background:var(${v >= 0 ? '--up' : '--down'})"></i></div>
-        <span class="mono ${cls(v)}">${signed(v)}</span></div>`).join('')}</div></div>
-    <div class="nbox"><div class="row2"><span class="lbl">Szenario: BTC bewegt sich um</span><b class="mono" id="wv"></b></div>
-      <input type="range" id="wslider" min="-20" max="20" step="1" value="${worstMove}" aria-label="BTC-Bewegung in Prozent">
-      <div class="row2"><span>Ähnliche echte Tage (Median)</span><b class="mono" id="wres"></b></div>
-      <span class="lbl" id="wspan"></span><span class="lbl" id="wworst"></span>
-      <div class="row2" style="margin-top:4px"><span class="muted">Modell (Beta)</span><b class="mono" id="wmod"></b></div><span class="lbl" id="whit"></span></div>
-    <div class="lbl" id="wnote"></div>`;
-  const sl = box.querySelector('#wslider');
-  const T = scen?.t || [], B = scen?.btc || [];
-  const betaOf = (sym, m) => { const b = scen?.beta?.[sym]; return (m < 0 ? b?.down : b?.up) ?? market?.beta?.[sym] ?? 1; };
-  const tag = (p) => `${coin(p.symbol).split('/')[0]} (${p.bot})`;
-  // Ergebnis aller offenen Positionen, wenn sich jeder Coin um (Schluss, Tief, Hoch) % bewegt
-  const play = (mv) => {
-    let res = 0; const hits = [];
-    rows.forEach((p) => {
-      const [c, lo, hi] = mv(p), worst = p.mark * (1 + (dir(p) > 0 ? lo : hi) / 100), np = p.mark * (1 + c / 100);
-      const hitSl = p.sl && (dir(p) > 0 ? worst <= p.sl : worst >= p.sl), hitLiq = !p.sl && p.liq && (dir(p) > 0 ? worst <= p.liq : worst >= p.liq);
-      if (hitSl || hitLiq) { res += atStop(p); hits.push(tag(p)); } else res += (np - p.entry) * p.size * dir(p);
-    });
-    return { res, hits };
+  const C = (kd?.c || []).slice(-60);
+  if (C.length < 10 || !kd?.now) return tooFew(box, 'BTC-Kerzen gerade nicht verfügbar.');
+  const NOW = kd.now, beta = betaFor(scen, market), PMIN = NOW * 0.8, PMAX = NOW * 1.2;
+  const at = (pr) => playPositions(rows, (p) => { const m = (pr / NOW - 1) * 100, r = m * beta(p.symbol, m); return [r, r, r]; });
+  // BTC-Kurs, bei dem der Coin einer Position den Zielkurs erreicht (Beta je nach Richtung)
+  const btcAt = (p, target) => {
+    if (!target || !p.mark) return null;
+    const cm = (target / p.mark - 1) * 100;
+    for (const s of [1, -1]) { const b = beta(p.symbol, s); if (Math.abs(b) < 0.05) continue; const m = cm / b; if (m * s > 0) return NOW * (1 + m / 100); }
+    return null;
   };
-  const fmtD = (ms) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
-  const upd = () => {
-    const m = worstMove = Number(sl.value);
-    box.querySelector('#wv').textContent = `${m > 0 ? '+' : ''}${m} %`;
-    box.querySelector('#wv').className = `mono ${cls(m)}`;
-    // Modell: Beta getrennt nach BTC faellt / steigt (2 Jahre), sonst 30 Tage, sonst 1
-    const mod = play((p) => { const r = m * betaOf(p.symbol, m); return [r, r, r]; });
-    box.querySelector('#wmod').innerHTML = `<span class="${cls(mod.res)}">${signed(mod.res)} USDT</span>`;
-    box.querySelector('#whit').textContent = mod.hits.length ? `Modell: ${mod.hits.length} Stops greifen (${mod.hits.join(', ')}).` : 'Modell: kein Stop greift.';
-    // Echte Tage: BTC lief aehnlich (± 15 %, mindestens ± 1 Punkt), wenigstens die 8 naechsten
-    if (!T.length) {
-      box.querySelector('#wres').innerHTML = '<span class="muted">—</span>';
-      box.querySelector('#wspan').textContent = scen?.laedt ? 'Kursgeschichte seit 2020 wird geladen … (beim ersten Mal ein paar Minuten)' : 'Keine Kursgeschichte verfügbar.';
-      box.querySelector('#wworst').textContent = '';
-      return;
+  const nearest = (xs, ref = NOW) => xs.reduce((a, x) => (!a || Math.abs(x.b - ref) < Math.abs(a.b - ref) ? x : a), null);
+  const scan = [];
+  for (let i = 0; i <= 400; i++) { const pr = NOW * (0.78 + 0.44 * i / 400); scan.push([pr, at(pr)]); }
+  // Kurs naechst ref, an dem f(Ergebnis) den Wert t kreuzt
+  const cross = (f, t = 0, ref = NOW) => {
+    let best = null;
+    for (let i = 1; i < scan.length; i++) {
+      const a = f(scan[i - 1][1]) - t, b = f(scan[i][1]) - t;
+      if (a === b || a * b > 0) continue;
+      const pr = scan[i - 1][0] + (scan[i][0] - scan[i - 1][0]) * (-a) / (b - a);
+      if (best == null || Math.abs(pr - ref) < Math.abs(best - ref)) best = pr;
     }
-    const w = Math.max(1, Math.abs(m) * 0.15);
-    let idx = B.map((r, i) => i).filter((i) => Math.abs(B[i] - m) <= w);
-    if (idx.length < 8) idx = B.map((r, i) => i).sort((a, b) => Math.abs(B[a] - m) - Math.abs(B[b] - m)).slice(0, 8);
-    const fb = new Set();
-    const out = idx.map((i) => ({ i, ...play((p) => {
-      const c = scen.coins?.[p.symbol];
-      if (c && c.c[i] != null) return [c.c[i], c.l[i], c.h[i]];
-      fb.add(coin(p.symbol).split('/')[0]); const r = B[i] * betaOf(p.symbol, B[i]); return [r, r, r];
-    }) })).sort((a, b) => a.res - b.res);
-    const q = (f) => out[Math.min(out.length - 1, Math.max(0, Math.round(f * (out.length - 1))))].res;
-    const med = q(0.5), lo = Math.min(...idx.map((i) => B[i])), hi = Math.max(...idx.map((i) => B[i]));
-    box.querySelector('#wres').innerHTML = `<span class="${cls(med)}">${signed(med)} USDT</span> <span class="muted">(${signed(med - now)})</span>`;
-    box.querySelector('#wspan').innerHTML = `${out.length} Tage seit ${new Date(T[0]).getFullYear()} mit BTC ${signed(lo, 1)} bis ${signed(hi, 1)} %: `
-      + (out.length >= 10 ? `in 8 von 10 Fällen zwischen <b class="${cls(q(0.1))}">${signed(q(0.1))}</b> und <b class="${cls(q(0.9))}">${signed(q(0.9))}</b> USDT`
-        : `Spanne <b class="${cls(out[0].res)}">${signed(out[0].res)}</b> bis <b class="${cls(out[out.length - 1].res)}">${signed(out[out.length - 1].res)}</b> USDT`);
-    const wd = out[0];
-    box.querySelector('#wworst').innerHTML = `Schlechtester davon: ${fmtD(T[wd.i])} (BTC ${signed(B[wd.i], 1)} %) <b class="${cls(wd.res)}">${signed(wd.res)} USDT</b>`
-      + (wd.hits.length ? ` · Stops: ${esc(wd.hits.join(', '))}` : ' · kein Stop');
-    box.querySelector('#wnote').innerHTML = `Ähnliche Tage = echte Tagesbewegung jedes deiner Coins an Tagen, an denen BTC ähnlich stark lief (Bitget-Tageskerzen seit ${new Date(T[0]).getFullYear()}). Darin stecken Eigenbewegungen und dass im Crash alles zusammen fällt. Stops zählen schon, wenn das Tagestief bzw. -hoch sie erreicht.
-      Modell = Beta getrennt für BTC fällt / steigt (2 Jahre). ${fb.size ? `Ohne Geschichte an manchen Tagen, dort Modell: ${esc([...fb].join(', '))}. ` : ''}Ohne Gebühren, Stops genau am Stop-Kurs, Bewegung sofort.${scen?.laedt ? ' Kursgeschichte wird gerade ergänzt.' : ''}`;
+    return best;
   };
-  sl.addEventListener('input', upd);
+  const bots = [...new Set(rows.map((p) => p.bot))];
+  if (kanalSel !== 'alle' && !bots.includes(kanalSel)) kanalSel = 'alle';
+  const info = bots.map((name) => {
+    const ps = rows.filter((p) => p.bot === name), dirs = new Set(ps.map(posDir));
+    const stops = ps.map((p) => ({ p, b: btcAt(p, p.sl || p.liq), liq: !p.sl })).filter((x) => x.b);
+    const side = dirs.size > 1 ? 'gemischt' : dirs.has(1) ? 'Long' : 'Short';
+    return {
+      name, n: ps.length, side, maxLoss: ps.reduce((s, p) => s + posAtStop(p), 0),
+      be: cross((r) => r.by[name] || 0), stop: nearest(stops), tp: nearest(ps.map((p) => ({ p, b: btcAt(p, p.tp) })).filter((x) => x.b)),
+      // alle Stops: der am weitesten entfernte Stop in Verlustrichtung (nur bei reiner Long- oder Short-Seite eindeutig)
+      allStops: side === 'gemischt' || stops.length < 2 ? null : stops.reduce((a, x) => ((side === 'Long' ? x.b < a.b : x.b > a.b) ? x : a)),
+      opened: Math.min(...ps.map((p) => p.opened || Date.now())),
+    };
+  });
+  const sel = kanalSel, show = sel === 'alle' ? info : info.filter((i) => i.name === sel);
+  const val = (r) => (sel === 'alle' ? r.res : r.by[sel] || 0);
+  const mine = (list) => list.filter((p) => sel === 'alle' || p.bot === sel).map((p) => `${coin(p.symbol)}${sel === 'alle' ? ` (${p.bot})` : ''}`);
+  const maxLoss = show.reduce((s, i) => s + i.maxLoss, 0), vNow = val(at(NOW));
+  const up = cssVar('--up'), down = cssVar('--down'), f = (v) => v.toFixed(1);
+  const W = 340, H = 300, PW = 266, cw = PW / C.length, t0 = C[0][0];
+  const tx = (t) => Math.max(0, Math.min(PW, (t - t0) / 3600000 * cw));
+  if (kanalProbe == null || kanalProbe < PMIN || kanalProbe > PMAX) kanalProbe = Math.round(NOW * 1.01);
+  const stepIn = Math.max(1, Math.round(NOW / 2000));
+
+  box.innerHTML = `<div class="seg wrap" role="group" aria-label="Bot wählen">${['alle', ...bots].map((b) => `<button type="button" data-ks="${esc(b)}" class="${b === sel ? 'on' : ''}"${b !== 'alle' ? ` style="color:${botColor(b)}"` : ''}>${b === 'alle' ? 'Alle Bots' : esc(b)}</button>`).join('')}</div>
+    <div class="nbox" style="gap:2px"><span class="lbl">Wenn alle ${sel === 'alle' ? rows.length : show[0].n} Stop-Losses gleichzeitig greifen${sel === 'alle' ? '' : ` (${esc(sel)})`}</span>
+      <div><span class="mono ${cls(maxLoss)}" style="font-size:18px;font-weight:700">${signed(maxLoss)} USDT</span>
+      <span class="mono ${cls(maxLoss)}">${equity && sel === 'alle' ? signed(maxLoss / equity * 100, 1) + ' % vom Konto' : ''}</span>
+      <span class="lbl">· gegenüber jetzt ${signed(maxLoss - vNow)}</span></div></div>
+    <div class="row2 lbl"><span>BTC-Kurs · 1h-Kerzen, ${C.length} h</span><span>${sel === 'alle' ? 'alle zusammen' : esc(sel)}: USDT</span></div>
+    <div id="kchart"></div>
+    <div class="row2 lbl" style="width:${(PW / W * 100).toFixed(1)}%"><span>vor ${C.length} h</span><span>vor ${Math.round(C.length / 2)} h</span><span>jetzt</span></div>
+    <label class="lbl" style="display:grid;gap:6px"><span class="row2"><span>BTC-Marke – in den Chart tippen oder schieben (±20 %)</span><b class="mono" id="kpct"></b></span>
+      <input type="range" id="kslider" min="${Math.ceil(PMIN)}" max="${Math.floor(PMAX)}" step="${stepIn}" value="${Math.round(kanalProbe)}" aria-label="BTC-Kurs für die Rechnung"></label>
+    <div class="nbox" id="kread"></div>
+    <div class="rank" id="krows"></div>
+    <div class="lbl">Grün = bei diesem BTC-Kurs im Plus, rot = im Minus, je kräftiger, desto mehr. Gestrichelt = Nulllinie (dort stünde der Bot bei ±0).
+      Modell: jeder Coin bewegt sich mit seinem Beta zu BTC (getrennt für BTC fällt/steigt, 2 Jahre), Stops und Ziele greifen genau am Kurs, ohne Gebühren.
+      Graues Band = Streuung an echten Tagen seit 2020, an denen BTC ähnlich lief (echte Tagesbewegung jedes Coins, Stops schon beim Tagestief/-hoch):
+      schmal = Zahl verlässlich, breit = es kann deutlich anders kommen. Linien beginnen bei der ältesten offenen Position.</div>`;
+
+  const sl = box.querySelector('#kslider'), chart = box.querySelector('#kchart');
+  let lo, hi, Y, Pr, svg, g;
+  // Chart zeichnen; der Kursbereich umfasst Kerzen, Linien und die BTC-Marke (zoomt mit, wenn der Regler weiter geht)
+  const drawChart = () => {
+    lo = Math.min(NOW, kanalProbe, ...C.map((c) => c[3])); hi = Math.max(NOW, kanalProbe, ...C.map((c) => c[2]));
+    show.forEach((i) => [i.be, i.stop?.b, i.tp?.b, i.allStops?.b].forEach((v) => { if (v && Math.abs(v / NOW - 1) < 0.22) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    Y = (pr) => (hi - pr) / (hi - lo) * H; Pr = (y) => hi - y / H * (hi - lo);
+    const strip = [];
+    for (let y = 0; y < H; y += 5) strip.push([y, val(at(Pr(y + 2.5)))]);
+    const vmax = Math.max(0.01, ...strip.map((s) => Math.abs(s[1])));
+    const stripes = strip.map(([y, v]) => `<rect x="0" y="${y}" width="${PW}" height="5" fill="${v >= 0 ? up : down}" fill-opacity="${(0.04 + 0.3 * Math.min(1, Math.abs(v) / vmax)).toFixed(3)}"/>`).join('');
+    const r0 = (hi - lo) / 7, m10 = 10 ** Math.floor(Math.log10(r0)), st = [1, 2, 2.5, 5, 10].map((k) => k * m10).find((s) => s >= r0);
+    let grid = '';
+    const yN = Y(NOW);
+    for (let pr = Math.ceil(lo / st) * st; pr <= hi; pr += st) {
+      const y = Y(pr), v = val(at(pr));
+      if (Math.abs(y - yN) < 13) { grid += `<line x1="0" x2="${PW}" y1="${f(y)}" y2="${f(y)}" stroke="var(--text)" stroke-opacity=".08"/><text x="3" y="${f(y - 3)}" class="kax">${nf(pr, 0)}</text>`; continue; }   // neben dem jetzt-Schild
+      grid += `<line x1="0" x2="${PW}" y1="${f(y)}" y2="${f(y)}" stroke="var(--text)" stroke-opacity=".08"/>
+        <text x="3" y="${f(y - 3)}" class="kax">${nf(pr, 0)}</text>
+        <text x="${PW + 6}" y="${f(Math.max(10, Math.min(H - 3, y + 3.5)))}" class="kru" fill="${v > 0.005 ? up : v < -0.005 ? down : 'var(--muted)'}">${signed(v, 1)}</text>`;
+    }
+    let lines = '';
+    const placed = [];   // Beschriftungen, die schon stehen: naechste weicht nach rechts aus, statt zu ueberlappen
+    const hline = (x, pr, color, dash, label, above) => {
+      const y = Y(pr);
+      if (y < 0 || y > H) return '';
+      const w = label.length * 6 + 6, ty = above ? y - 4 : y + 11;
+      let lx = Math.min(x + 2, PW - w);
+      for (let k = 0; k < 8; k++) {
+        const hit = placed.find((q) => Math.abs(q.y - ty) < 11 && lx < q.x + q.w && lx + w > q.x);
+        if (!hit) break;
+        lx = hit.x + hit.w + 4;
+        if (lx + w > PW) { lx = Math.max(0, hit.x - w - 4); break; }
+      }
+      placed.push({ x: lx, y: ty, w });
+      return `<line x1="${f(x)}" x2="${PW}" y1="${f(y)}" y2="${f(y)}" stroke="${color}" stroke-width="${dash ? 2 : 1.2}"${dash === 'dot' ? ' stroke-dasharray="2 2"' : dash ? ' stroke-dasharray="5 3"' : ''}/>
+        <rect x="${f(lx - 2)}" y="${f(ty - 9)}" width="${f(w)}" height="12" rx="3" fill="var(--card)" fill-opacity=".85"/>
+        <text x="${f(lx)}" y="${f(ty)}" class="klab" fill="${color}">${esc(label)}</text>`;
+    };
+    const past = (b) => b + (b - NOW) * 0.0005;   // knapp hinter Stop/Ziel auswerten, damit er sicher greift
+    show.forEach((i) => {
+      const col = botColor(i.name), x = tx(i.opened);
+      if (i.be) lines += hline(x, i.be, col, true, sel === 'alle' ? i.name : '±0', true);
+      if (sel !== 'alle') {
+        if (i.tp) lines += hline(x, i.tp.b, up, false, `Ziel ${signed(val(at(past(i.tp.b))))}`, i.tp.b > NOW);
+        if (i.stop) lines += hline(x, i.stop.b, down, false, `${i.stop.liq ? 'Liq' : '1. Stop'} ${signed(val(at(past(i.stop.b))))}`, i.stop.b > NOW);
+        if (i.allStops && i.stop && Math.abs(i.allStops.b / i.stop.b - 1) > 0.001) lines += hline(x, i.allStops.b, down, 'dot', `alle Stops ${signed(i.maxLoss)}`, i.allStops.b > NOW);
+      }
+    });
+    const candles = C.map((c, i) => {
+      const x = (i + 0.5) * cw, [, o, h, l, cl] = c;
+      return `<line x1="${f(x)}" x2="${f(x)}" y1="${f(Y(h))}" y2="${f(Y(l))}" stroke="#5D6573"/>
+        <rect x="${f(x - Math.max(1, cw * 0.32))}" y="${f(Y(Math.max(o, cl)))}" width="${f(Math.max(2, cw * 0.64))}" height="${f(Math.max(1.2, Y(Math.min(o, cl)) - Y(Math.max(o, cl))))}" fill="${cl >= o ? '#C9CED6' : '#5D6573'}" rx="0.6"/>`;
+    }).join('');
+    chart.innerHTML = `<svg class="kanal" viewBox="0 0 ${W} ${H}" role="img" aria-label="BTC-Kerzen mit Plus/Minus der Bots je Kurs">
+      ${stripes}${grid}${lines}${candles}
+      <line x1="0" x2="${PW}" y1="${f(yN)}" y2="${f(yN)}" stroke="var(--btc)" stroke-dasharray="1.5 2.5"/>
+      <rect x="${PW + 2}" y="${f(yN - 8)}" width="${W - PW - 2}" height="16" rx="4" fill="var(--btc)"/>
+      <text x="${PW + 6}" y="${f(yN + 3.5)}" class="kru" fill="#0D1015">${signed(vNow, 1)} jetzt</text>
+      <g id="kprobe"></g></svg>`;
+    svg = chart.querySelector('svg'); g = chart.querySelector('#kprobe');
+    const fromEv = (e) => { const rc = svg.getBoundingClientRect(); upd(Pr((e.clientY - rc.top) / rc.height * H), true); };
+    svg.addEventListener('pointerdown', (e) => { scrubbing = true; svg.setPointerCapture(e.pointerId); fromEv(e); });
+    svg.addEventListener('pointermove', (e) => { if (e.buttons) fromEv(e); });
+    const end = () => { scrubbing = false; };
+    svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  };
+
+  const who = sel === 'alle' ? 'alle Bots zusammen' : sel;
+  const fmtD = (ms) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  // inChart: Marke kommt aus dem Chart selbst -> bleibt im sichtbaren Bereich, kein Neuzeichnen
+  const upd = (pr, inChart) => {
+    kanalProbe = pr = Math.max(PMIN, Math.min(PMAX, pr));
+    if (!inChart && (pr < lo || pr > hi)) drawChart();
+    sl.value = Math.round(pr);
+    const r = at(pr), v = val(r), y = Y(pr), pct = (pr / NOW - 1) * 100;
+    box.querySelector('#kpct').innerHTML = `<span class="${cls(pct)}">${signed(pct, 1)} %</span>`;
+    // Streuung echter aehnlicher Tage -> als Band: BTC-Kurse, bei denen das Modell diese Betraege ergaebe
+    const sd = similarDays(rows, scen, beta, pct);
+    let band = '', spread = '';
+    if (sd) {
+      const vals = sd.days.map((d) => ({ ...d, v: val(d.r) })).sort((a, b) => a.v - b.v);
+      const q = (fr) => vals[Math.min(vals.length - 1, Math.max(0, Math.round(fr * (vals.length - 1))))].v;
+      const q1 = q(0.1), q9 = q(0.9), wd = vals[0];
+      const edge = (t) => { const c = cross(val, t, pr); if (c != null) return c; return Math.abs(val(at(lo)) - t) < Math.abs(val(at(hi)) - t) ? lo : hi; };
+      const yA = Y(Math.max(lo, Math.min(hi, edge(q1)))), yB = Y(Math.max(lo, Math.min(hi, edge(q9))));
+      const yT = Math.min(yA, yB), yU = Math.max(yA, yB);
+      band = `<rect x="0" y="${f(yT)}" width="${PW}" height="${f(Math.max(2, yU - yT))}" fill="var(--text)" fill-opacity=".13"/>
+        <line x1="0" x2="${PW}" y1="${f(yT)}" y2="${f(yT)}" stroke="var(--text)" stroke-opacity=".55" stroke-dasharray="3 3"/>
+        <line x1="0" x2="${PW}" y1="${f(yU)}" y2="${f(yU)}" stroke="var(--text)" stroke-opacity=".55" stroke-dasharray="3 3"/>`;
+      const pp = (x) => (x > 0.05 ? '+' : x < -0.05 ? '−' : '') + nf(Math.abs(x), 1);
+      spread = `<span class="lbl">Echte ähnliche Tage (${vals.length} seit ${new Date((scen.t || [])[0]).getFullYear()}, BTC ${pp(sd.btcLo)} bis ${pp(sd.btcHi)} %):
+          ${vals.length >= 10 ? 'in 8 von 10 Fällen' : 'Spanne'} zwischen <b class="${cls(q1)}">${signed(q1)}</b> und <b class="${cls(q9)}">${signed(q9)}</b> USDT ·
+          schlechtester ${fmtD(scen.t[wd.i])} (BTC ${signed(scen.btc[wd.i], 1)} %) <b class="${cls(wd.v)}">${signed(wd.v)}</b>${mine(wd.r.hits).length ? ` · Stops: ${esc(mine(wd.r.hits).join(', '))}` : ''}</span>`
+        + (sd.fallback.length ? `<span class="lbl">Ohne Kursgeschichte an manchen Tagen, dort Beta: ${esc(sd.fallback.join(', '))}</span>` : '');
+    } else spread = `<span class="lbl">${scen?.laedt ? 'Kursgeschichte seit 2020 wird geladen … dann erscheint die Streuung echter Tage.' : 'Keine Kursgeschichte – nur Modell.'}</span>`;
+    const txt = `BTC ${nf(pr, 0)} → ${signed(v)} USDT`, ty = Math.max(2, Math.min(H - 22, y - 24));
+    g.innerHTML = `${band}<line x1="0" x2="${W}" y1="${f(y)}" y2="${f(y)}" stroke="var(--text)" stroke-width="1.5"/>
+      <rect x="4" y="${f(ty)}" width="${txt.length * 6.3 + 12}" height="20" rx="6" fill="var(--text)"/>
+      <text x="10" y="${f(ty + 14)}" class="kpr" fill="#0D1015">${txt}</text>`;
+    const hs = mine(r.hits), ts = mine(r.tps);
+    box.querySelector('#kread').innerHTML = `<span class="lbl">Wenn BTC auf ${nf(pr, 0)} geht (${signed(pct, 1)} % von jetzt) – ${esc(who)}:</span>
+      <div><span class="nbig ${cls(v)}">${signed(v)} USDT</span> <span class="mono ${cls(v - vNow)}">${signed(v - vNow)} gegenüber jetzt</span></div>
+      <span class="lbl">${hs.length || ts.length ? [hs.length ? `Stop greift: ${esc(hs.join(', '))}` : '', ts.length ? `Ziel greift: ${esc(ts.join(', '))}` : ''].filter(Boolean).join(' · ') : 'Kein Stop und kein Ziel greift – alle Positionen bleiben offen.'}</span>
+      ${spread}`;
+    const rn = at(NOW);
+    box.querySelector('#krows').innerHTML = `<div class="crow fhead" style="grid-template-columns:minmax(0,1fr) 64px 76px"><span></span><span style="text-align:right">jetzt</span><span style="text-align:right">bei ${nf(pr, 0)}</span></div>`
+      + info.map((i) => {
+        const a = rn.by[i.name] || 0, b = r.by[i.name] || 0;
+        return `<button type="button" class="crow krow" data-ks="${esc(i.name)}" style="grid-template-columns:minmax(0,1fr) 64px 76px">
+          <span><b style="color:${botColor(i.name)}">${esc(i.name)}</b><small class="kmeta">${i.side} · ${i.n} Pos.${i.be ? ` · ±0 bei ${nf(i.be, 0)}` : ''} · alle Stops ${signed(i.maxLoss)}</small></span>
+          <span class="mono ${cls(a)}">${signed(a)}</span><span class="mono kpill ${cls(b)}">${signed(b)}</span></button>`;
+      }).join('');
+  };
+  sl.addEventListener('input', () => upd(Number(sl.value)));
   sl.addEventListener('pointerdown', () => { scrubbing = true; });
   sl.addEventListener('change', () => { scrubbing = false; });
-  upd();
+  box.onclick = (e) => {   // Zuweisung statt addEventListener: beim Neuzeichnen ersetzt, nicht gestapelt
+    const b = e.target.closest('[data-ks]');
+    if (!b) return;
+    const k = b.dataset.ks;
+    kanalSel = b.classList.contains('krow') && kanalSel === k ? 'alle' : k;
+    drawKanal(box, rows, market, scen, kd, equity);
+  };
+  drawChart();
+  upd(kanalProbe, true);
 }
 
 // ------------------------------------------------------------------ R: Funding-Uhr

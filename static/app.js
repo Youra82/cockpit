@@ -601,14 +601,14 @@ function viewHome() {
   ${paper.length ? `<h2>Papierkonten <small>zählen nicht zum Gesamtkapital</small></h2>${paper.map(botRow).join('')}` : ''}`;
 }
 
-// Tab Positionen: alle offenen Positionen plus Risiko (Worst Case, Funding, Verteilung)
+// Tab Positionen: alle offenen Positionen plus Risiko (BTC-Kanal, Funding, Verteilung)
 function viewPositions() {
   const rows = allPositions();
   return `${header('Positionen', `${rows.length} offen in ${new Set(rows.map((p) => p.bot)).size} Bots · antippen`, linkBack())}
   <div class="card" id="allpos"></div>
   ${fold('risk_margin', 'Margin-Auslastung', 'je Bot · Warnung ab 80 %', `<div class="card">${state.bots.filter((b) => b.has_key).map((b) => marginBar(b, true)).join('')}
     <span class="lbl">Anteil des Kontos, der als Margin in offenen Positionen steckt. Orange ab 80 %, rot ab 95 % – dann kann der Bot kaum noch neue Positionen eröffnen.</span></div>`)}
-  ${fold('risk_worst', 'Worst Case', 'alle Stops / BTC-Szenario', `<div class="card" id="worst">${SKEL}</div>`)}
+  ${fold('risk_kanal', 'BTC-Kanal', 'Plus oder Minus bei welchem BTC-Kurs · alle Stops', `<div class="card" id="kanal">${SKEL}</div>`)}
   ${fold('risk_fund', 'Funding-Uhr', 'nächste Zahlung', `<div class="card" id="funding">${SKEL}</div>`)}
   ${fold('risk_expo', 'Wo mein Geld gerade steckt', 'Zeile antippen', '<div class="card" id="expo"></div>')}`;
 }
@@ -1416,15 +1416,21 @@ async function render() {
     } else if (r.name === 'positionen') {
       const ex = document.getElementById('expo'); if (ex) drawExposure(ex, state.bots);
       const [market, scen] = await Promise.all([api('/api/market').catch(() => null), cachedApi('/api/scenario', 600000).catch(() => null)]);
-      const w = document.getElementById('worst'); if (w) drawWorst(w, allPositions(), market, totals(state.bots).equity, scen);
-      // Kursgeschichte laedt noch (erster Start, neuer Coin): nur den Worst-Case-Kasten alle 20 s neu zeichnen
-      if (scen?.laedt) {
+      const kn = document.getElementById('kanal');
+      const kanal = (sc, kd) => { if (kn?.isConnected) drawKanal(kn, allPositions(), market, sc, kd, totals(state.bots).equity); };
+      const kd = await api('/api/kanal').catch((e) => { if (kn) kn.innerHTML = `<div class="empty">BTC-Kerzen nicht ladbar (${esc(e.message)}).</div>`; return null; });
+      if (kd) kanal(scen, kd);
+      // Kursgeschichte laedt noch (erster Start, neuer Coin): nur den Kanal alle 20 s neu zeichnen, bis sie da ist
+      if (kd && scen?.laedt) {
         delete apiCache['/api/scenario'];
-        setTimeout(async () => {
+        const again = async () => {
           if (route().name !== 'positionen') return;
-          const s2 = await api('/api/scenario').catch(() => null), w2 = document.getElementById('worst');
-          if (w2 && s2) { if (!s2.laedt) apiCache['/api/scenario'] = { t: Date.now(), d: s2 }; drawWorst(w2, allPositions(), market, totals(state.bots).equity, s2); }
-        }, 20000);
+          const s2 = await api('/api/scenario').catch(() => null);
+          if (!s2) return;
+          if (!s2.laedt) apiCache['/api/scenario'] = { t: Date.now(), d: s2 }; else setTimeout(again, 20000);
+          if (!scrubbing) kanal(s2, kd);
+        };
+        setTimeout(again, 20000);
       }
       const f = document.getElementById('funding'); if (f) drawFunding(f, allPositions(), market);
     } else if (r.name === 'bot') {

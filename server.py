@@ -1513,6 +1513,7 @@ class App:
         self.scen_busy, self.scen_built = threading.Lock(), (None, None)
         self.flow_busy, self.flow_cache = threading.Lock(), {'ts': 0, 'etf_ts': 0, 'data': None}
         self.scen_cache = {'ts': 0, 'kurse': {}}
+        self.kanal_cache = {'ts': 0, 'data': None}
         try:   # Kursgeschichte vom letzten Lauf: nur noch fehlende Tage nachladen
             with open(SCEN_PATH, encoding='utf-8') as f:
                 v = json.load(f)
@@ -1736,6 +1737,18 @@ class App:
             return None
         name = next((b['name'] for b in self.bots if r['fp'] in (b['fp'], b.get('pfp'))), None)
         return {**{k: v for k, v in r.items() if k != 'fp'}, 'bot': name}
+
+    def kanal(self):
+        """BTC-Kanal: oeffentliche BTC-1h-Kerzen (letzte 72 h, die laufende Stunde inklusive) und der aktuelle Kurs.
+        Hoechstens alle 50 s neu geholt, egal wie viele Geraete schauen."""
+        c = self.kanal_cache
+        if c['data'] is None or time.time() - c['ts'] > 50:
+            rows = self.public_client().fetch_ohlcv('BTC/USDT:USDT', '1h', None, 72)
+            if not rows:
+                raise RuntimeError('keine Kerzen')
+            c['data'] = {'c': [[int(r[0]), r[1], r[2], r[3], r[4]] for r in rows], 'now': rows[-1][4]}
+            c['ts'] = time.time()
+        return c['data']
 
     def candles(self, symbol, start_ms, end_ms):
         """Oeffentliche Kerzen fuer den Trade-Chart (kein API-Schluessel, nur beim Antippen eines Trades)."""
@@ -2431,6 +2444,11 @@ def make_handler(app):
                 return self.send_json(app.flow())
             if url.path == '/api/scenario':
                 return self.send_json(app.scenario())
+            if url.path == '/api/kanal':
+                try:
+                    return self.send_json(app.kanal())
+                except Exception as e:
+                    return self.send_json({'error': f'{type(e).__name__}: {str(e)[:120]}'}, 502)
             if url.path == '/api/barometer':
                 return self.send_json(app.barometer())
             if url.path == '/api/report':
