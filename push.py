@@ -33,10 +33,11 @@ CATEGORIES = {
     'big_trade': 'Große Trades',
     'daily': 'Tagesabschluss',
     'monthly': 'Monatsrückblick',
+    'notaus': 'Notaus ausgelöst / fertig',
 }
 DEFAULT_ON = {k: k != 'error' for k in CATEGORIES}
 # In der Nachtruhe kommen nur diese (kritischen) Arten durch
-CRITICAL = {'bot_down', 'no_sl', 'liq'}
+CRITICAL = {'bot_down', 'no_sl', 'liq', 'notaus'}
 # Weitere Einstellungen je Geraet: Nachtruhe (Stunden von/bis, Ortszeit) und stummgeschaltete Bots
 EXTRA_DEFAULT = {'quiet_on': False, 'quiet_from': 23, 'quiet_to': 7, 'mute': []}
 

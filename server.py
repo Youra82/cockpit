@@ -32,6 +32,7 @@ import ccxt
 
 import activity
 import barometer
+import notaus
 import push
 import zonen
 
@@ -71,6 +72,8 @@ DEFAULTS = {
     'push_contact': 'https://github.com',  # nur Adresse ohne Pfad, sonst lehnt py_vapid ab
     'push_big_trade_usdt': 5,
     'push_daily_hour': 21,
+    # Notaus-PIN: leer = data/notaus_pin (wird beim ersten Start zufaellig angelegt)
+    'notaus_pin': '',
 }
 
 log = logging.getLogger('cockpit')
@@ -1076,6 +1079,7 @@ class Poller(threading.Thread):
         self.pusher = None
         self.seen_alerts, self.reported_alerts = set(), None
         self.polls = 0      # abgeschlossene Abfragerunden; 0 = gerade gestartet, Kontostaende/Papierkonten noch leer
+        self.paused_bots = lambda: set()   # vom Notaus angehaltene Bots -> kein Alarm "Bot läuft nicht"
 
     def is_hidden(self, name):
         """Ausgeblendet: in der App abgeschaltet oder neu gefunden und noch nie bestätigt."""
@@ -1359,7 +1363,7 @@ class Poller(threading.Thread):
             }
             bots.append(item)
 
-            if b['fp'] and not running:
+            if b['fp'] and not running and b['name'] not in self.paused_bots():
                 mins = (now - act) / 60 if act else None
                 ago = ('unbekannt' if mins is None else f'{mins:.0f} min' if mins < 120
                        else f'{mins / 60:.0f} h' if mins < 2880 else f'{mins / 1440:.0f} Tagen')
@@ -2367,7 +2371,10 @@ def make_handler(app):
             if url.path == '/api/zones':
                 return self.send_json(app.zones())
             if url.path == '/api/state':
-                return self.send_json(app.poller.snapshot())
+                return self.send_json({**app.poller.snapshot(), 'notaus': bool(app.notaus.st.get('active'))})
+            if url.path == '/api/notaus':
+                return self.send_json(app.notaus.preview(
+                    lambda fp: (app.poller.accounts.get(fp) or {}).get('data')))
             # globales Startdatum der App (?from=JJJJ-MM-TT) hat Vorrang vor dem Zeitraum
             frm = q.get('from', '')
             rng = (lambda d: f'from:{frm}' if len(frm) == 10 and frm[4] == '-' and frm[7] == '-' else q.get('range', d))
@@ -2477,6 +2484,8 @@ def make_handler(app):
                 return self.post_bots()
             if path == '/api/alerts/seen':
                 return self.post_seen()
+            if path in ('/api/notaus/start', '/api/notaus/resume'):
+                return self.post_notaus(path)
             if path.startswith('/api/push/'):
                 return self.post_push(path)
             if path != '/api/login':
@@ -2525,6 +2534,26 @@ def make_handler(app):
                 return self.send_json({'error': 'ungültig'}, 400)
             self.send_json({'ok': True})
 
+        def post_notaus(self, path):
+            """Notaus ausloesen / Bots wieder starten -- nur mit Login UND Notaus-PIN."""
+            if not self.authed():
+                return self.send_json({'error': 'login'}, 401)
+            try:
+                pin = str(self.read_json().get('pin', ''))
+            except (ValueError, AttributeError):
+                return self.send_json({'error': 'ungültig'}, 400)
+            ok, err = app.notaus.check_pin(pin)
+            if not ok:
+                return self.send_json({'error': err}, 403)
+            if path == '/api/notaus/start':
+                if not app.notaus.start():
+                    return self.send_json({'error': 'Notaus läuft bereits'}, 409)
+                return self.send_json({'ok': True})
+            try:
+                return self.send_json({'ok': True, 'lines': app.notaus.resume()})
+            except Exception as e:
+                return self.send_json({'error': f'{type(e).__name__}: {str(e)[:160]}'}, 500)
+
         def post_seen(self):
             """Alarme als gesehen markieren / zurueckholen (nur Anzeige im Cockpit)."""
             if not self.authed():
@@ -2559,6 +2588,29 @@ def main():
     act.start()
     app = App(cfg, store, poller)
     app.activity = act
+
+    def live_bots():
+        """Echtgeld-Bots mit Schluessel -- auch ausgeblendete: beim Notaus zaehlt echtes Geld, nicht die Anzeige."""
+        return [{'name': b['name'], 'path': b['path'], 'fp': b['fp'], 'account': b['account'],
+                 'hidden': poller.is_hidden(b['name'])} for b in poller.all_bots if b.get('account') and b.get('fp')]
+
+    def notify(title, text):
+        store.add_event('', 'notaus', title, text)   # ohne Bot: Zeitleiste zeigt es immer
+        try:   # Banner + "Bot läuft nicht" sofort anpassen, nicht erst nach der naechsten Abfrage
+            poller.build_state(pushes=False)
+        except Exception:
+            log.exception('Zustand nach Notaus neu bauen fehlgeschlagen')
+        if poller.pusher:
+            try:
+                poller.pusher.send('notaus', title, text, '#/system')
+            except Exception:
+                log.exception('Notaus-Mitteilung fehlgeschlagen')
+
+    app.notaus = notaus.Notaus(
+        DATA, live_bots, lambda acc: make_client(acc, poller.markets_client),
+        lambda: [g['bot'] for g in act.snapshot()['running'] if g['kind'] == 'trade'], notify, cfg.get('notaus_pin', ''))
+    poller.paused_bots = lambda: ({p['bot'] for p in app.notaus.st.get('paused') or []}
+                                  if app.notaus.st.get('active') else set())
     httpd = ThreadingHTTPServer((cfg['host'], cfg['port']), make_handler(app))
     log.info('Bot-Cockpit läuft auf http://%s:%s', cfg['host'], cfg['port'])
     httpd.serve_forever()

@@ -44,4 +44,12 @@ else
     (crontab -l 2>/dev/null; echo "$CRON") | crontab -
     echo "== Cron-Eintrag angelegt (Server startet innerhalb einer Minute)."
 fi
+# Notaus-PIN (eigene PIN fuer den Notaus-Knopf, getrennt vom Login) anlegen, falls noch keine da ist
+mkdir -p data
+if [ ! -s data/notaus_pin ]; then
+    (umask 077; .venv/bin/python3 -c 'import secrets; print(f"{secrets.randbelow(10**6):06d}")' > data/notaus_pin)
+    echo "== Notaus-PIN angelegt: $(cat data/notaus_pin)   (aendern: echo NEUE_PIN > $DIR/data/notaus_pin)"
+else
+    echo "== Notaus-PIN: $(cat data/notaus_pin)   (aendern: echo NEUE_PIN > $DIR/data/notaus_pin)"
+fi
 echo "Fertig. Log: tail -f $DIR/logs/cockpit.log"

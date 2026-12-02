@@ -578,3 +578,22 @@ a.kpi:active { transform: scale(.97); background: var(--soft); }
 .flage.down { background: var(--down-bg); color: var(--down); }
 .flage.up { background: var(--up-bg); color: var(--up); }
 .flage .ar { font-size: 19px; line-height: 1; }
+
+/* Notaus */
+.nacard { border-color: color-mix(in srgb, var(--down) 45%, var(--line)); }
+.btn.nbtn { background: var(--down); color: #1A0B0D; }
+.btn.nbtn:disabled { opacity: .35; }
+.nhead { display: flex; flex-direction: column; gap: 2px; font-size: 15px; }
+.nhead.busy { flex-direction: row; align-items: center; gap: 10px; color: var(--warn); }
+.nhead.ok b { color: var(--up); } .nhead.err b { color: var(--down); }
+.nhead small { font-size: 12px; color: var(--muted); font-weight: 400; }
+.nsteps { display: flex; flex-direction: column; gap: 4px; font-size: 12px; max-height: 320px; overflow-y: auto; }
+.ns { display: flex; gap: 8px; line-height: 1.35; } .ns .mono { color: var(--muted); flex: none; }
+.ns.nl-ok span:last-child { color: var(--up); } .ns.nl-warn span:last-child { color: var(--warn); } .ns.nl-err span:last-child { color: var(--down); }
+.ndet summary { font-size: 12px; color: var(--muted); cursor: pointer; padding: 4px 0; }
+.nbanner { display: flex; align-items: center; gap: 8px; padding: 12px 14px; margin-bottom: 12px; border-radius: 14px; background: var(--down-bg); color: var(--down); font-size: 13px; text-decoration: none; }
+.nbanner .grow { flex: 1; }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: nspin .8s linear infinite; }
+@keyframes nspin { to { transform: rotate(360deg); } }
+.goalform label.tg { display: flex; color: var(--text); font-size: 13.5px; }
+.nhead.err { background: var(--down-bg); border-radius: 16px; padding: 16px; text-align: center; min-height: 0; }

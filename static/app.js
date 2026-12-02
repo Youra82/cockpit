@@ -576,6 +576,7 @@ function viewHome() {
   const bots = sortedBots(state.bots.filter((b) => !b.paper)), paper = state.bots.filter((b) => b.paper);
   const nh = hiddenCount();
   return `${header('Bot-Cockpit', `Bitget · ${freshHtml(offline)}`)}
+  ${state.notaus ? '<a class="nbanner" href="#/system"><span class="grow"><b>Notaus aktiv</b> – Echtgeld-Bots angehalten</span><b>Wieder starten ›</b></a>' : ''}
   <div id="actbox"></div>
   ${showSince() ? `<div id="sincebox">${SKEL}</div>` : ''}
   ${alertBar()}
@@ -1041,6 +1042,8 @@ function viewSystem() {
   const up = s.uptime_s ? `Server läuft seit ${Math.floor(s.uptime_s / 86400)} T ${Math.floor(s.uptime_s % 86400 / 3600)} h` : '';
   const nShown = det.filter((d) => d.shown).length;
   return `${header('System', up, linkBack())}
+  <h2>Notaus <small>alle Echtgeld-Bots anhalten und glattstellen</small></h2>
+  <div class="card nacard" id="notausbox">${SKEL}</div>
   ${fold('sys_act', 'Was der Server gerade macht', 'Masterrunner · Optimierung · Backtest', `<div class="card" id="actlist">${SKEL}</div>`)}
   <h2>Bots im Cockpit <small>${nShown} angezeigt · ${det.length - nShown} ausgeblendet</small></h2>
   <div class="card tight" id="botvis">
@@ -1087,6 +1090,95 @@ function viewSystem() {
   ${fold('sys_export', 'Trades exportieren', 'CSV für Excel / Steuer', exportCard(), true)}
   ${fold('sys_siri', 'Siri', '„Wie stehen meine Bots?“', `<div class="card" id="siribox">${SKEL}</div>`, true)}
   <div class="lbl" style="text-align:center">Bitget wird alle ${state.poll_seconds} s abgefragt – nur lesend.</div>`;
+}
+
+// ------------------------------------------------------------------ Notaus (einzige schreibende Funktion)
+// Ein Knopf: Cron-Zeilen der Echtgeld-Bots auskommentieren, laufende Durchgaenge abwarten, je Konto Einstiegs-Orders
+// loeschen, Positionen per Market schliessen, Rest-Orders loeschen. Nur mit eigener PIN (data/notaus_pin).
+let notausTimer = null;
+const notausDirty = () => { const b = document.getElementById('notausbox');
+  return Boolean(b && (b.querySelector('#napin')?.value || b.querySelector('#naok')?.checked || b.contains(document.activeElement))); };
+const clockStr = (ts) => new Date(ts * 1000).toLocaleTimeString('de-DE');
+function notausSteps(steps) {
+  if (!steps.length) return '';
+  return `<div class="nsteps">${steps.map((x) => `<div class="ns nl-${x.level}"><span class="mono">${clockStr(x.ts)}</span>
+    <span>${x.bot ? `<b style="color:${botColor(x.bot)}">${esc(x.bot)}</b> ` : ''}${esc(x.text)}</span></div>`).join('')}</div>`;
+}
+async function notausPost(path, pin) {
+  const r = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+  if (r.status === 401) { showLogin(); throw new Error('login'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+async function notausPanel(box, note) {
+  clearTimeout(notausTimer);
+  const d = await api('/api/notaus');
+  if (!box.isConnected) return;
+  const pinField = (id) => `<label>Notaus-PIN<input type="password" id="${id}" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN eingeben"></label>`;
+  if (d.busy) {   // laeuft gerade: Protokoll live mitlesen
+    box.innerHTML = `<div class="nhead busy"><span class="spin"></span><b>Notaus läuft …</b></div>${notausSteps(d.steps)}`;
+    notausTimer = setTimeout(() => { if (box.isConnected) notausPanel(box).catch(() => {}); else refresh(); }, 2000);
+    return;
+  }
+  if (d.active) {
+    const left = d.left && Object.keys(d.left).length;
+    const pbots = [...new Set(d.paused.map((p) => p.bot))];
+    box.innerHTML = `<div class="nhead ${left ? 'err' : 'ok'}"><b>${left ? 'Notaus aktiv – nicht alles geschlossen' : 'Notaus aktiv – Bots angehalten'}</b>
+        <small>ausgelöst ${new Date(d.started * 1000).toLocaleString('de-DE')}</small></div>
+      <div class="lbl">${d.paused.length} Cron-Zeile${d.paused.length === 1 ? '' : 'n'} auskommentiert (${pbots.map(esc).join(', ') || '–'}).
+        „Wieder starten“ schaltet genau diese Zeilen wieder ein, die Bots laufen ab ihrem nächsten Takt.</div>
+      <details class="ndet"${left ? ' open' : ''}><summary>Protokoll (${d.steps.length} Schritte)</summary>${notausSteps(d.steps)}</details>
+      <form class="goalform" id="naform" style="margin:0">${pinField('napin')}
+        <div class="row"><button class="btn" type="submit">Wieder starten</button></div><div class="err" id="naerr" role="alert"></div></form>`;
+    box.querySelector('#naform').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = box.querySelector('#naerr'); err.textContent = '';
+      try {
+        const j = await notausPost('/api/notaus/resume', box.querySelector('#napin').value);
+        box.querySelector('#napin').value = '';
+        await refresh();
+        const nb = document.getElementById('notausbox');
+        if (nb) await notausPanel(nb, `${j.lines} Cron-Zeile${j.lines === 1 ? '' : 'n'} wieder eingeschaltet`);
+      } catch (e) { err.textContent = e.message; }
+    });
+    return;
+  }
+  // ausgeblendet + ohne Cron = stillgelegte Bots: Konto wird nur geprueft/geleert -> eine Sammelzeile statt vieler
+  const quiet = d.bots.filter((b) => b.hidden && !b.cron);
+  const rows = d.bots.filter((b) => !(b.hidden && !b.cron)).map((b) => `<div class="li"><b class="grow" style="color:${botColor(b.name)}">${esc(b.name)}${b.hidden ? ' <span class="pill paper">ausgeblendet</span>' : ''}</b>
+      <span class="muted" style="font-size:11.5px;text-align:right">${b.cron ? `${b.cron} Cron-Zeile${b.cron === 1 ? '' : 'n'} → anhalten` : '<span class="warn">kein Cron → nur glattstellen</span>'}<br>
+      ${b.shared ? 'gleiches Konto wie oben' : b.positions == null ? 'Konto nicht abgefragt' : `${b.positions} Pos. · ${b.orders} Orders`}</span></div>`).join('')
+    + (quiet.length ? `<div class="li" style="flex-direction:column;align-items:stretch;gap:2px"><span class="muted" style="font-size:11.5px">Außerdem geprüft und geleert, falls dort etwas offen ist
+      (ausgeblendet, laufen nicht per Cron):</span><span style="font-size:12px">${quiet.map((b) => esc(b.name)).join(', ')}</span></div>` : '');
+  const npos = d.bots.reduce((a, b) => a + (b.shared ? 0 : b.positions || 0), 0);
+  box.innerHTML = `${note ? `<div class="nhead ok"><b>${esc(note)}</b></div>` : ''}
+    <div class="lbl" style="line-height:1.45">Hält alle Bots an, die mit echtem Geld handeln: ihre Cron-Zeilen werden auskommentiert, laufende Durchgänge abgewartet.
+      Danach je Konto: Einstiegs-Orders löschen, <b>alle Positionen per Market schließen</b>, restliche Orders löschen, nachprüfen.
+      Papier-Bots bleiben unberührt. Mitteilung und Zeitleiste bekommen jeden Schritt.</div>
+    ${d.cron_error ? `<div class="err">Crontab nicht lesbar: ${esc(d.cron_error)} – Bots könnten nicht angehalten werden.</div>` : ''}
+    <div class="card tight" style="background:var(--bg)">${rows || '<div class="empty">Kein Bot im Echtgeld-Modus.</div>'}</div>
+    ${!d.pin_set ? '<div class="err">Keine Notaus-PIN auf dem Server. Anlegen: <span class="mono">echo 123456 &gt; ~/cockpit/data/notaus_pin</span></div>'
+      : d.locked_min ? `<div class="err">Nach zu vielen falschen PINs gesperrt – noch ${d.locked_min} min.</div>` : `
+    <form class="goalform" id="naform" style="margin:0">${pinField('napin')}
+      <label class="tg" style="padding:2px 0"><span class="tgl"><span>Ja, alle Echtgeld-Positionen jetzt schließen</span><small>${npos} offene Position${npos === 1 ? '' : 'en'} laut letzter Abfrage</small></span>
+        <input type="checkbox" class="sw" id="naok"></label>
+      <div class="row"><button class="btn nbtn" type="submit" id="nago" disabled>Notaus auslösen</button></div>
+      <div class="err" id="naerr" role="alert"></div></form>`}
+    ${d.steps.length ? `<details class="ndet"><summary>Letztes Notaus${d.resumed ? ` · wieder gestartet ${new Date(d.resumed * 1000).toLocaleString('de-DE')}` : ''}</summary>${notausSteps(d.steps)}</details>` : ''}`;
+  const form = box.querySelector('#naform');
+  if (!form) return;
+  const pin = form.querySelector('#napin'), ok = form.querySelector('#naok'), go = form.querySelector('#nago');
+  const upd = () => { go.disabled = !(ok.checked && pin.value.trim().length >= 4); };
+  pin.addEventListener('input', upd); ok.addEventListener('change', upd);
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const err = form.querySelector('#naerr'); err.textContent = '';
+    if (!confirm(`Notaus jetzt auslösen?\n\n${d.bots.map((b) => b.name).join(', ')} werden angehalten, alle Positionen per Market geschlossen.`)) return;
+    go.disabled = true;
+    try { await notausPost('/api/notaus/start', pin.value); pin.value = ''; ok.checked = false; await notausPanel(box); }
+    catch (e) { err.textContent = e.message; upd(); }
+  });
 }
 
 // CSV-Export aller geschlossenen Trades (alle Bots, auch ausgeblendete) fuer ein Jahr oder einen Monat
@@ -1384,6 +1476,8 @@ async function render() {
       if (al) api('/api/activity').then((a) => { if (al.isConnected) drawActivity(al, a); }).catch(() => { al.innerHTML = ''; });
       const pb = document.getElementById('pushbox');
       if (pb) pushPanel(pb).catch((e) => { pb.innerHTML = `<div class="empty">Mitteilungen nicht verfügbar (${esc(e.message)}).</div>`; });
+      const nb = document.getElementById('notausbox');
+      if (nb) notausPanel(nb).catch((e) => { nb.innerHTML = `<div class="empty">Notaus-Status nicht ladbar (${esc(e.message)}).</div>`; });
       const sb = document.getElementById('siribox'); if (sb) await siriPanel(sb);
     } else if (r.name === 'alarme') {
       const tl = document.getElementById('timeline');
@@ -1550,7 +1644,7 @@ let lastTouch = 0;
 document.addEventListener('pointerdown', () => { lastTouch = Date.now(); });
 setInterval(() => {
   if (document.hidden || scrubbing || Date.now() - lastTouch < 45000 || document.activeElement?.closest?.('#goalform')) return;
-  if (route().name === 'trade') return;
+  if (route().name === 'trade' || notausDirty()) return;
   refresh();
 }, 30000);
 refresh();

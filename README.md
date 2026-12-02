@@ -3,7 +3,7 @@
 Übersicht der aktiven Bitget-Bots fürs iPhone: **ltbbot, stbot, mbot, zerobot, fibot, dnabot**.
 Eine Web-App, die auf dem iPhone im Vollbild mit eigenem Symbol läuft, wie eine richtige App.
 
-**Nur lesend.** Das Cockpit sendet keine Orders, storniert nichts und schreibt in keine Bot-Datei.
+**Nur lesend – mit einer Ausnahme: dem Notaus** (siehe unten). Sonst sendet das Cockpit keine Orders, storniert nichts und schreibt in keine Bot-Datei.
 
 ![Übersicht, Bot-Detail, Auswertung und Alarme auf dem iPhone](docs/screens.png)
 
@@ -130,6 +130,25 @@ Gesendet wird über Apples Push-Dienst. Die Schlüssel dafür (`data/vapid.pem`)
 Die Ampel zeigt das Ergebnis des täglichen Checks, den jeder Bot selbst rechnet (`daily_live_vs_backtest_check.py`). Der Check schreibt dafür zusätzlich `artifacts/db/reports/latest.json`. Das Cockpit liest nur diese Datei und den verlinkten HTML-Bericht und rechnet keinen eigenen Backtest.
 Rot: Einstiege fehlen live oder gibt es nur live. Gelb: Ausstieg weicht ab oder es gibt Hinweise, etwa eine Position ohne SL. Grün: alles gleich. Grau: noch kein oder ein veralteter Bericht (älter als 36 h).
 
+## Notaus
+
+Unter **System → Notaus** gibt es einen einzigen Knopf, der alle Bots mit echtem Geld anhält und glattstellt. Es ist die einzige Stelle, an der das Cockpit etwas verändert.
+
+1. **Anhalten:** In der Crontab des Servers wird jede Zeile, die einen Echtgeld-Bot-Ordner startet, mit `#COCKPIT-NOTAUS ` auskommentiert. Am Bot selbst ändert sich nichts.
+2. **Abwarten:** Läuft gerade ein Masterrunner eines dieser Bots, wartet das Notaus bis zu 2 Minuten, bis er fertig ist.
+3. **Glattstellen** je Bitget-Konto (Schlüssel des Bots, gleiche Schlüssel nur einmal):
+   - Orders löschen, die eine Position eröffnen könnten (Limit, Trigger),
+   - alle Positionen per Flash-Close (Market) schließen,
+   - danach die restlichen Orders (SL/TP, Trailing) löschen, aber nur auf Coins, deren Position wirklich zu ist. Scheitert das Schließen, bleibt der Stop-Loss stehen.
+
+   Das Ganze läuft bis zu 3 Runden, danach wird neu nachgesehen und gemeldet, was offen bleibt.
+4. **Wieder starten** schaltet genau die auskommentierten Zeilen wieder ein. Die Bots laufen ab ihrem nächsten Takt.
+
+- **Wer ist betroffen:** jeder Bot mit `secret.json` im Echtgeld-Modus, auch ausgeblendete, denn es geht um echtes Geld und nicht um die Anzeige. Papier-Bots bleiben unberührt. Die Vorschau zeigt vor dem Auslösen jeden Bot, seine Cron-Zeilen und die offenen Positionen.
+- **Nicht anhaltbar:** Bots, die als systemd-Dienst laufen (evobot, titanbot, kapbot), hält das Notaus nicht an. Stehen sie auf Echtgeld, wird ihr Konto trotzdem geleert, die Vorschau sagt das vorher.
+- **Absicherung:** Login **und** eine eigene 6-stellige Notaus-PIN (`data/notaus_pin`, legt `install.sh`/`update.sh` bzw. der Server beim ersten Start zufällig an), dazu ein Bestätigungs-Schalter und eine Rückfrage. Nach 5 falschen PINs ist 15 Minuten gesperrt. PIN anzeigen: `cat ~/cockpit/data/notaus_pin`, ändern: `echo 482913 > ~/cockpit/data/notaus_pin`.
+- **Protokoll:** Jeder Schritt steht in der App (System → Notaus), in der Zeitleiste und kommt als Mitteilung „Notaus“ (kritisch, auch in der Nachtruhe). Solange das Notaus aktiv ist, zeigt die Übersicht einen roten Balken, und für die angehaltenen Bots gibt es keinen Alarm „Bot läuft nicht“.
+
 ## Aktualisieren
 
 ```bash
@@ -148,6 +167,7 @@ cd ~/cockpit && bash update.sh
 | `poll_seconds`, `poll_offset_seconds` | Abfragetakt (Standard: 60 s, auf Sekunde 30) |
 | `push_big_trade_usdt` | ab diesem Betrag (Gewinn oder Verlust) gibt es eine Mitteilung „großer Trade“ (Standard 5) |
 | `push_daily_hour` | Uhrzeit des Tagesabschlusses (Standard 21) |
+| `notaus_pin` | Notaus-PIN fest vorgeben (Standard leer = `data/notaus_pin`) |
 
 ## Grenzen der ersten Version
 
