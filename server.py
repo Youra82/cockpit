@@ -746,6 +746,7 @@ class Store:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.Lock()
+        self.open_cleaned = 0
         with self.lock:
             self.db.executescript('''
                 CREATE TABLE IF NOT EXISTS snaps (fp TEXT, ts INTEGER, equity REAL, PRIMARY KEY (fp, ts));
@@ -770,19 +771,30 @@ class Store:
             self.db.commit()
 
     def add_open(self, fp, upnl, bucket=300):
-        """Offenes Ergebnis alle 5 min (fuer die Linie "realisiert + offen" im Zeitraum Heute)."""
+        """Offenes Ergebnis alle 5 min (fuer die gestrichelte Linie "realisiert + offen" der Kapitalkurve).
+        Aufbewahrt 92 Tage; aelter als 8 Tage nur noch der letzte Wert je halbe Stunde (einmal pro Stunde aufgeraeumt)."""
         ts = int(time.time()) // bucket * bucket
         with self.lock:
             self.db.execute('INSERT OR REPLACE INTO osnaps VALUES (?,?,?)', (fp, ts, upnl))
-            self.db.execute('DELETE FROM osnaps WHERE ts < ?', (ts - 8 * 86400,))
+            if ts - self.open_cleaned >= 3600:
+                self.open_cleaned = ts
+                self.db.execute('DELETE FROM osnaps WHERE ts < ?', (ts - 92 * 86400,))
+                self.db.execute('DELETE FROM osnaps WHERE ts < ? AND EXISTS (SELECT 1 FROM osnaps o WHERE o.fp = osnaps.fp '
+                                'AND o.ts > osnaps.ts AND o.ts < (osnaps.ts / 1800 + 1) * 1800)', (ts - 8 * 86400,))
             self.db.commit()
 
-    def open_series(self, fps, since):
+    def open_series(self, fps, since, bucket):
+        """Summe des offenen Ergebnisses je Zeit-Bucket (wie die Kapitalkurve: letzter Wert im Bucket je Konto).
+        Nur Buckets, in denen alle Konten gemessen wurden."""
         if not fps:
             return []
         with self.lock:
-            return self.db.execute(f'SELECT ts, SUM(upnl), COUNT(*) FROM osnaps WHERE ts >= ? AND fp IN ({",".join("?" * len(fps))}) '
-                                   'GROUP BY ts ORDER BY ts', (since, *fps)).fetchall()
+            rows = self.db.execute(f'SELECT fp, ts, upnl FROM osnaps WHERE ts >= ? AND fp IN ({",".join("?" * len(fps))}) '
+                                   'ORDER BY ts', (since // bucket * bucket, *fps)).fetchall()
+        by = {}
+        for fp, ts, u in rows:
+            by.setdefault(ts // bucket * bucket, {})[fp] = u
+        return [(t, sum(v.values())) for t, v in sorted(by.items()) if len(v) == len(fps)]
 
     def add_bills(self, fp, rows):
         with self.lock:
@@ -1657,11 +1669,11 @@ class App:
                                num(sum(r['net'] or 0 for r in rows)), f'{len(rows)} Trades']))
         return '﻿' + '\r\n'.join(lines) + '\r\n', f"cockpit-trades-{y}{f'-{m:02d}' if m else ''}.csv"
 
-    def open_curve(self, bot):
-        """Offenes Ergebnis seit 0 Uhr (5-min-Raster). Nur Zeitpunkte, an denen alle Konten gemessen wurden."""
+    def open_curve(self, bot, rng):
+        """Offenes Ergebnis im Zeitraum, im selben Raster wie die Kapitalkurve. Nur Zeitpunkte, an denen alle Konten gemessen wurden."""
         fps = [f for f in self.fps_for(bot) if not str(f).startswith('paper:')]
-        since, _ = self.span('1T')
-        return [{'t': t, 'u': round(u, 2)} for t, u, n in self.store.open_series(fps, since) if n == len(fps)]
+        since, bucket = self.span(rng)
+        return [{'t': t, 'u': round(u, 2)} for t, u in self.store.open_series(fps, since, bucket)]
 
     def transfers(self, bot, rng):
         """Ein- und Auszahlungen im Zeitraum (Fähnchen auf der Kapitalkurve)."""
@@ -2394,7 +2406,7 @@ def make_handler(app):
             if url.path == '/api/equity':
                 return self.send_json(app.equity(q.get('bot'), rng('1W'), q.get('mode', 'gewinn')))
             if url.path == '/api/open':
-                return self.send_json(app.open_curve(q.get('bot')))
+                return self.send_json(app.open_curve(q.get('bot'), rng('1T')))
             if url.path == '/api/transfers':
                 return self.send_json(app.transfers(q.get('bot'), rng('1M')))
             if url.path == '/api/teams':

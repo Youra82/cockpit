@@ -118,13 +118,14 @@ function chartControls() {
 }
 
 // Kapitalkurve mit Markierungen. ex = { trades, transfers, open } (alles optional):
-// Trades als Punkte, Ein-/Auszahlungen als Faehnchen, Hoch/Tief, im Zeitraum Heute zusaetzlich "realisiert + offen".
+// Trades als Punkte, Ein-/Auszahlungen als Faehnchen, Hoch/Tief, gestrichelt "realisiert + offen".
 function chartWithSummary(points, ex = {}) {
   if (!points || points.length < 2) return chartSvg(points);
   const comb = combLine(points, ex.open);
   const sc = chartScale(points, false, comb);
   const first = points[0], last = points[points.length - 1];
   const diff = last.v - first.v, pct = first.v ? diff / first.v * 100 : null;
+  const combLast = comb ? comb.filter((v) => v != null).pop() : null;
   const lab = (t) => (isToday() ? new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
     : new Date(t * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }));
   const labels = sc.ticks.map((v) => nf(v, sc.dec));
@@ -137,16 +138,22 @@ function chartWithSummary(points, ex = {}) {
     <div class="scrub">${chartSvg(points, false, comb)}${mk.html}
       <i class="sline" hidden></i><i class="sdot" hidden></i></div></div>
     <div class="xaxis"><span>${isToday() ? '0 Uhr' : lab(first.t)}</span><span>${lab(points[Math.floor(points.length / 2)].t)}</span><span>heute</span></div>
-    <div class="cdiff"><b class="${cls(diff)}">${signed(diff)} USDT${pct != null ? ` · ${signed(pct, 1)} %` : ''}</b>${comb ? ` <span class="muted">· inkl. offen <b class="${cls(comb[comb.length - 1] - first.v)}">${signed(comb[comb.length - 1] - first.v)}</b></span>` : ''}</div>
+    <div class="cdiff"><b class="${cls(diff)}">${signed(diff)} USDT${pct != null ? ` · ${signed(pct, 1)} %` : ''}</b>${comb ? ` <span class="muted">· inkl. offen <b class="${cls(combLast - first.v)}">${signed(combLast - first.v)}</b></span>` : ''}</div>
     ${legend ? `<div class="clegend">${legend}</div>` : ''}
     <span class="lbl">Kurve = realisierter Kontostand${comb ? ' (durchgezogen), gestrichelt mit offenen Positionen' : ', ohne offene Positionen'}${ui.mode === 'gewinn' ? ', Ein- und Auszahlungen herausgerechnet' : ''}. Finger über die Kurve zeigt Wert und Trades.</span>`;
 }
 
-// Zeitraum Heute: je Kurvenpunkt realisiert + offenes Ergebnis zu diesem Zeitpunkt
+// Je Kurvenpunkt realisiert + offenes Ergebnis zu diesem Zeitpunkt (gleiches Raster wie die Kurve).
+// Lücke (Cockpit aus, Konto nicht gemessen; ältere Zeit noch ohne Aufzeichnung): Linie setzt aus statt alten Wert fortzuschreiben.
 function combLine(points, open) {
-  if (!isToday() || !open || open.length < 2) return null;
+  if (!open || open.length < 2) return null;
+  let step = Infinity;
+  for (let i = 1; i < open.length; i++) step = Math.min(step, open[i].t - open[i - 1].t);
   let k = -1;
-  const out = points.map((p) => { while (k + 1 < open.length && open[k + 1].t <= p.t) k++; return k < 0 ? null : p.v + open[k].u; });
+  const out = points.map((p) => {
+    while (k + 1 < open.length && open[k + 1].t <= p.t) k++;
+    return k < 0 || p.t - open[k].t > 2.5 * step ? null : p.v + open[k].u;
+  });
   return out.filter((v) => v != null).length >= 2 ? out : null;
 }
 
@@ -1401,10 +1408,10 @@ async function render() {
       loadFlow('flowbox', drawFlowCard);
       const sbx = document.getElementById('sincebox');
       if (sbx) cachedApi(`/api/since?ts=${sinceTs}`, 60000).then((d) => { if (sbx.isConnected) drawSince(sbx, d); }).catch(() => sbx.remove());
-      // Kurve + Markierungen (Trades, Ein-/Auszahlungen, heute inkl. offen) und Mini-Kurven je Bot
+      // Kurve + Markierungen (Trades, Ein-/Auszahlungen, inkl. offen) und Mini-Kurven je Bot
       const [pts, trades, transfers, open, race] = await Promise.all([eq('all'), cachedApi('/api/trades?x=1' + fromQ()).catch(() => []),
         cachedApi(`/api/transfers?bot=all&range=${ui.range}${fromQ()}`, 300000).catch(() => []),
-        isToday() ? api('/api/open?bot=all').catch(() => []) : [], cachedApi('/api/race?range=1W&paper=1', 300000).catch(() => null)]);
+        api(`/api/open?bot=all&range=${ui.range}${fromQ()}`).catch(() => []), cachedApi('/api/race?range=1W&paper=1', 300000).catch(() => null)]);
       const ex = { trades, transfers, open };
       const el = document.getElementById('homechart'); if (el) { el.innerHTML = chartWithSummary(pts, ex); bindScrub(el, pts, ex); }
       (race?.bots || []).forEach((s) => { const sp = app.querySelector(`[data-spark="${CSS.escape(s.name)}"]`); if (sp) sp.innerHTML = sparkSvg(s.v); });
@@ -1442,7 +1449,7 @@ async function render() {
         cachedApi('/api/trades?x=1' + paperQ(b) + fromQ()), cachedApi('/api/trades?x=1' + paperQ(b)), b.paper ? null : cachedApi('/api/race?range=Alles', 300000),
         b.paper ? [] : api('/api/reports'),
         b.paper ? [] : cachedApi(`/api/transfers?bot=${enc}&range=${ui.range}${fromQ()}`, 300000).catch(() => []),
-        !b.paper && isToday() ? api(`/api/open?bot=${enc}`).catch(() => []) : [],
+        b.paper ? [] : api(`/api/open?bot=${enc}&range=${ui.range}${fromQ()}`).catch(() => []),
         b.paper ? [] : cachedApi(`/api/teams?bot=${enc}`, 300000).catch(() => [])]);
       // teamTrades: alle gespeicherten Trades des Bots (fuer das Ergebnis je Team, unabhaengig vom Startdatum)
       const ex = { trades: trades.filter((x) => x.bot === r.arg), transfers, open, teams, teamTrades: tradesAll.filter((x) => x.bot === r.arg) };
