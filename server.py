@@ -30,6 +30,8 @@ from urllib.parse import parse_qs, urlparse
 
 import ccxt
 
+import renko
+
 import activity
 import barometer
 import notaus
@@ -1092,6 +1094,7 @@ class Poller(threading.Thread):
         self.seen_alerts, self.reported_alerts = set(), None
         self.polls = 0      # abgeschlossene Abfragerunden; 0 = gerade gestartet, Kontostaende/Papierkonten noch leer
         self.paused_bots = lambda: set()   # vom Notaus angehaltene Bots -> kein Alarm "Bot läuft nicht"
+        self.renko, self.renko_rows, self.renko_pub = {}, {}, None   # Renko-Ausstieg (zerobot) je (Bot, Coin)
 
     def is_hidden(self, name):
         """Ausgeblendet: in der App abgeschaltet oder neu gefunden und noch nie bestätigt."""
@@ -1314,8 +1317,59 @@ class Poller(threading.Thread):
         if time.time() - self.git_ts > 600:
             self.git = {b['name']: git_info(b['path']) for b in self.bots}
             self.git_ts = time.time()
+        try:
+            self.update_renko()
+        except Exception:
+            log.exception('Renko-Ausstieg nicht berechenbar')
         self.build_state()
         self.polls += 1
+
+    def renko_candles(self, symbol, tf, need, now):
+        """Oeffentliche Kerzen fuer den Renko-Ausstieg; neu geholt erst nach dem naechsten Kerzenschluss
+        (Fehler: in 60 s wieder versuchen)."""
+        c = self.renko_rows.get((symbol, tf))
+        if c and now < c['next'] and len(c['rows']) >= need:
+            return c['rows']
+        if c and now < c.get('retry', 0):
+            return c['rows']
+        sec = renko.TF_SEC[tf]
+        try:
+            if self.renko_pub is None:
+                self.renko_pub = ccxt.bitget({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+                src = self.markets_client
+                if src is not None and src.markets:
+                    self.renko_pub.set_markets(src.markets, src.currencies)
+            rows = self.renko_pub.fetch_ohlcv(symbol, tf, None, min(need, 500))
+        except Exception as e:
+            log.warning('Renko-Kerzen %s %s nicht abrufbar: %s', symbol, tf, e)
+            self.renko_rows[(symbol, tf)] = {'rows': (c or {}).get('rows') or [], 'next': 0, 'retry': now + 60}
+            return self.renko_rows[(symbol, tf)]['rows']
+        nxt = (rows[-1][0] / 1000 + sec + 20) if rows else now + 60
+        self.renko_rows[(symbol, tf)] = {'rows': rows, 'next': nxt}
+        return rows
+
+    def update_renko(self):
+        """Bots mit Renko-Kette (zerobot): je offener Position die Schwelle, ab der der naechste Gegenstein
+        entsteht (= Ausstieg beim naechsten Lauf). Kette nur lesen, Kerzen oeffentlich."""
+        out, now = {}, time.time()
+        for b in self.polled():
+            if b.get('paper') or not b['fp'] or not os.path.isdir(os.path.join(b['path'], 'artifacts', 'db')):
+                continue
+            d = (self.accounts.get(b['fp']) or {}).get('data') or {}
+            for p in d.get('positions') or []:
+                try:
+                    f = renko.find_state(b['path'], p['symbol'])
+                    if not f:
+                        continue
+                    tf, st, pr = f
+                    behind = max(0, (now - renko.iso_ts(st['last_processed_ts'])) // renko.TF_SEC[tf])
+                    rows = self.renko_candles(p['symbol'], tf, int(pr['h_window'] + behind + 3), now)
+                    info = renko.exit_info(p, tf, st, pr, rows, now)
+                    if info:
+                        out[(b['name'], p['symbol'], p.get('side'))] = info
+                except Exception as e:
+                    log.warning('%s %s: Renko-Ausstieg nicht berechenbar: %s', b['name'], p.get('symbol'), e)
+        self.renko = out
 
     def build_state(self, pushes=True):
         with self.build_lock:
@@ -1368,7 +1422,9 @@ class Poller(threading.Thread):
                 'name': b['name'], 'running': running, 'last_activity': act, 'cycle': b['cycle'],
                 'has_key': bool(b['fp']), 'shared_with': [n for n in by_fp.get(b['fp'], []) if n != b['name']] if b['fp'] else [],
                 'equity': d.get('equity'), 'available': d.get('available'), 'upnl': d.get('upnl'),
-                'positions': d.get('positions', []), 'orders': d.get('orders', []),
+                'positions': [dict(p, renko=self.renko[(b['name'], p['symbol'], p.get('side'))])
+                              if (b['name'], p['symbol'], p.get('side')) in self.renko else p for p in d.get('positions', [])],
+                'orders': d.get('orders', []),
                 'pnl_today': pnl_today, 'trades_today': len(closes_today),
                 'error': a.get('error'), 'data_ts': a.get('ts'), 'git': self.git.get(b['name']),
                 'modus': b.get('modus'),

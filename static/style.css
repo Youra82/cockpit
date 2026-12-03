@@ -609,3 +609,8 @@ svg.kanal .kpr { font: 700 11px var(--mono); }
 .krow .kmeta { font-size: 10.5px; color: var(--muted); text-align: left; white-space: normal; }
 .krow .kpill { font-weight: 700; padding: 3px 6px; border-radius: 7px; }
 .krow .kpill.up { background: var(--up-bg); } .krow .kpill.down { background: var(--down-bg); }
+
+/* Renko-Ausstieg (zerobot): lila Marke auf dem Positionsbalken */
+.ptrack .pren { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--b4); box-shadow: 0 0 0 1.5px var(--card); }
+b.rk { color: var(--b4); }
+.rkbox { line-height: 1.45; }

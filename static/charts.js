@@ -566,6 +566,7 @@ function drawPositions(box, rows, withBot, limit) {
       <div><span>${longs} Long</span><span>${rows.length - longs} Short</span></div></div>
     <div class="seg wrap" role="group" aria-label="Sortierung"></div><div class="plist"></div>
     <div class="lbl">Balken: links der Stop, rechts das Ziel (Take-Profit oder Trailing-Start), Strich = Einstieg, Punkt = Kurs. Gefärbt ist, wie weit der Kurs schon gelaufen ist. Rechts der Abstand zum Stop-Loss: rot unter 2 %, gelb unter 5 %. Antippen zeigt die genaue Preisleiter.</div>
+    ${rows.some((p) => p.renko) ? '<div class="lbl"><b class="rk">Lila Marke</b> = nächster Renko-Gegenstein: schließt eine Kerze jenseits davon, steigt der Bot beim nächsten Lauf aus. Sie rückt nach, sobald ein neuer Stein in Gewinnrichtung entsteht.</div>' : ''}
     ${rows.some((p) => p.nosl) ? '<div class="lbl">Ohne Stop-Loss (Regel): rot ist dann die Liquidation, rechts „Liq“ = Abstand dorthin. Ausstieg nach Zeit, Trend oder Ziel – antippen zeigt, wann.</div>' : ''}`;
   const seg = box.querySelector('.seg');
   Object.entries(sorts).forEach(([k, [l]]) => {
@@ -576,19 +577,23 @@ function drawPositions(box, rows, withBot, limit) {
   });
   // Fortschritt statt Preisleiter: links Stop (bzw. Liquidation), rechts Ziel (TP oder Trailing-Start), Strich = Einstieg, Punkt = Kurs
   const prog = (p) => {
-    const stop = stopOf(p), goal = p.tp || p.trail || null;
+    const stop = stopOf(p), goal = p.tp || p.trail || null, rk = p.renko;
     if (!stop || !p.mark || !p.entry || stop === p.entry) return { html: '', say: '' };
-    const end = goal || p.entry + (p.entry - stop);   // ohne Ziel: gleich weit wie der Stop, rechts offen
+    let end = goal || p.entry + (p.entry - stop);   // ohne Ziel: gleich weit wie der Stop, rechts offen
+    // Ohne festes Ziel: rechts bis hinter den Kurs, damit Kurs und Renko-Marke nicht am Rand kleben
+    if (!goal && rk && (p.mark - end) * (end - stop) > -1e-12) end = p.mark + (p.mark - stop) * 0.15;
     const f = (v) => Math.max(0, Math.min(1, (v - stop) / (end - stop)));
     const e = f(p.entry), c = f(p.mark), good = c >= e;
     const fill = good ? `left:${(e * 100).toFixed(1)}%;width:${((c - e) * 100).toFixed(1)}%` : `left:${(c * 100).toFixed(1)}%;width:${((e - c) * 100).toFixed(1)}%`;
     const share = Math.round((good ? (c - e) / (1 - e || 1) : (e - c) / (e || 1)) * 100);
-    const say = good ? (goal ? `${share} % des Wegs zum ${p.tp ? 'Ziel' : 'Trailing-Start'}` : 'im Plus · kein festes Ziel')
+    const say = rk ? renkoSay(p)
+      : good ? (goal ? `${share} % des Wegs zum ${p.tp ? 'Ziel' : 'Trailing-Start'}` : 'im Plus · kein festes Ziel')
       : `${share} % des Wegs zum ${p.sl ? 'Stop' : 'Liquidationspreis'}`;
+    const rx = rk && !rk.done ? f(rk.px) : null;
     return {
-      good, say,
+      good: rk ? (rk.done ? p.upnl ?? 0 : rk.pnl ?? 0) >= 0 : good, say,
       html: `<div class="ptrack" aria-hidden="true"><i class="pfill ${good ? 'up' : 'down'}" style="${fill}"></i><i class="pent" style="left:${(e * 100).toFixed(1)}%"></i>
-        <i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal ? '' : '<i class="popen"></i>'}</div>`,
+        ${rx != null ? `<i class="pren" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
     };
   };  const list = box.querySelector('.plist');
   const sorted = [...rows].sort(sorts[posSort][1]);
@@ -611,8 +616,9 @@ function drawPositions(box, rows, withBot, limit) {
       <div class="ppnl mono ${cls(p.upnl)}">${signed(p.upnl)}</div>
       <div class="pmini">${pr.html}<span class="pdist ${dc}">${d == null ? 'kein SL' : `${p.sl ? 'SL' : 'Liq'} ${nf(d, 1)} %`}</span></div>${pr.say ? `<div class="psay ${pr.good ? 'up' : 'down'}">${pr.say}</div>` : ''}
       ${open ? `<div class="pdet"><div class="grid4"><span>Einstieg<b>${price(p.entry)}</b></span><span>Aktuell<b>${price(p.mark)}</b></span>
-          ${p.nosl && !p.sl ? `<span>Stop-Loss<b class="muted">keiner · Liq ${price(p.liq)}</b></span>` : `<span>${p.nosl ? 'Trailing-Stop' : 'SL'}<b class="${p.sl ? 'down' : 'warn'}">${p.sl ? price(p.sl) : 'FEHLT'}</b></span>`}<span>${!p.tp && p.trail ? 'Trailing ab' : 'TP'}<b class="${p.tp || p.trail ? 'up' : 'muted'}">${p.tp ? price(p.tp) : p.trail ? price(p.trail) : '—'}</b></span></div>
-        ${p.ziel ? `<div class="lbl">Ausstieg: <b>${esc(zielText(p.ziel))}</b></div>` : ''}
+          ${p.nosl && !p.sl ? `<span>Stop-Loss<b class="muted">keiner · Liq ${price(p.liq)}</b></span>` : `<span>${p.nosl ? 'Trailing-Stop' : 'SL'}<b class="${p.sl ? 'down' : 'warn'}">${p.sl ? price(p.sl) : 'FEHLT'}</b></span>`}${!p.tp && p.renko ? `<span>Renko-Ausstieg<b class="rk">${p.renko.done ? 'jetzt' : price(p.renko.px)}</b></span>`
+            : `<span>${!p.tp && p.trail ? 'Trailing ab' : 'TP'}<b class="${p.tp || p.trail ? 'up' : 'muted'}">${p.tp ? price(p.tp) : p.trail ? price(p.trail) : '—'}</b></span>`}</div>
+        ${p.ziel ? `<div class="lbl">Ausstieg: <b>${esc(zielText(p.ziel))}</b></div>` : ''}${p.renko ? renkoDetail(p) : ''}
         ${ladder(p, slFirst, liqCol)}
         <div class="lbl">Größe ${nf(p.notional || 0)} USDT · Margin ${nf(p.margin || 0)} USDT${p.opened ? ` · offen seit ${timeStr(p.opened)}` : ''}</div>
         ${withBot ? `<a class="pgo" href="#/bot/${encodeURIComponent(p.bot)}">zur ${esc(p.bot)}-Seite ›</a>` : ''}</div>` : ''}`;
@@ -625,6 +631,24 @@ function drawPositions(box, rows, withBot, limit) {
     row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(ev); } });
     list.appendChild(row);
   });
+}
+
+// Renko-Ausstieg (zerobot): Satz unter dem Balken und Absatz in den Details
+function renkoSay(p) {
+  const r = p.renko;
+  if (r.done) return 'Gegenstein ist da · Ausstieg beim nächsten Lauf';
+  const dist = Math.abs(r.px / p.mark - 1) * 100;
+  return `Gegenstein ${p.side === 'short' ? 'über' : 'unter'} ${price(r.px)} (${nf(dist, 1)} %) → Ausstieg ${r.pnl != null ? signed(r.pnl) : ''}`;
+}
+function renkoDetail(p) {
+  const r = p.renko, short = p.side === 'short', at = new Date(r.close_at * 1000);
+  const hm = at.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  return `<div class="lbl rkbox">${r.done ? `<b class="rk">Gegenstein ist schon entstanden</b> – ${esc(p.bot || 'der Bot')} schließt beim nächsten Lauf.`
+    : `<b class="rk">R = Renko-Ausstieg:</b> schließt die ${esc(r.tf)}-Kerze (um ${hm}) ${short ? 'über' : 'unter'} <b class="mono">${price(r.px)}</b>,
+      entsteht ein Gegenstein und ${esc(p.bot || 'der Bot')} steigt beim nächsten Lauf aus – Ergebnis dann etwa <b class="mono ${cls(r.pnl)}">${r.pnl != null ? signed(r.pnl) : '–'} USDT</b>.
+      Je nach Unruhe der Kerze liegt die Schwelle zwischen ${price(r.lo)} und ${price(r.hi)}.`}
+    ${r.next && !r.done ? `<br>Nächster Stein in Gewinnrichtung ab ${price(r.next)} – dann rückt die Schwelle nach.` : ''}
+    <br><span class="muted">Zählt nur der Kerzenschluss; Ausstieg per Market-Order, kann also etwas weiter weg liegen.</span></div>`;
 }
 
 // ------------------------------------------------------------------ Rechnung fuer den BTC-Kanal
