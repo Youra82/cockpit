@@ -365,6 +365,62 @@ EVO_SYM = {'1000PEPE': 'PEPE', '1000SHIB': 'SHIB'}
 EVO_LIQ_BUFFER, EVO_SPREAD, EVO_FEE = 0.01, 0.0005, 0.0006
 EVO_KA, EVO_KC = 1.0, 2.0
 EVO_ART = {'crash': 'Crash-Long', 'pump': 'Pump-Long'}
+DAY_MS = 86_400_000
+_DAILY = {}      # (Quelle, Symbol) -> {'tag', 'rows', 'retry'}
+
+
+def daily_closes(quelle, sym, n):
+    """Abgeschlossene UTC-Tagesschluesse [(Tagesbeginn_ms, Schluss)] wie evobot sie nutzt (BTC-Trend: Binance-Futures,
+    Unlock-Short: Bitget 1Dutc). Einmal je UTC-Tag geholt; Fehler: 10 min Pause, solange die alten Werte."""
+    import urllib.request
+    now = time.time()
+    tag = int(now * 1000) // DAY_MS
+    c = _DAILY.get((quelle, sym))
+    if c and (c['tag'] == tag or now < c['retry']):
+        return c['rows']
+    try:
+        if quelle == 'binance':
+            url = f'https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=1d&limit={n}'
+            rows = [(int(r[0]), float(r[4])) for r in json.loads(urllib.request.urlopen(url, timeout=15).read())]
+        else:
+            url = f'https://api.bitget.com/api/v2/mix/market/candles?symbol={sym}&productType={PRODUCT}&granularity=1Dutc&limit={n}'
+            rows = sorted((int(k[0]), float(k[4])) for k in json.loads(urllib.request.urlopen(url, timeout=15).read()).get('data') or [])
+    except Exception as e:
+        log.warning('Tageskerzen %s %s nicht abrufbar: %s', quelle, sym, e)
+        _DAILY[(quelle, sym)] = {'tag': None, 'rows': (c or {}).get('rows') or [], 'retry': now + 600}
+        return _DAILY[(quelle, sym)]['rows']
+    rows = [r for r in rows if r[0] < tag * DAY_MS]
+    _DAILY[(quelle, sym)] = {'tag': tag, 'rows': rows, 'retry': 0}
+    return rows
+
+
+def evo_tagesausstieg(typ, side, closes, mark, upnl_fn, tag_ms=None):
+    """Schwelle fuer den heutigen Tagesschluss, ab der evobot beim Tageswechsel (00:00 UTC) aussteigt
+    (gleiche Regeln wie evobot btc_trend.regime/regime_short und unlock_short.exit_due; der SMA enthaelt den
+    heutigen Schluss selbst: Schluss > SMA_n  <=>  Schluss > Schnitt der n-1 Vortage)."""
+    now = int(time.time() * 1000)
+    d0 = now // DAY_MS * DAY_MS
+    c = [x for _, x in closes]
+    info = {'close_at': (d0 + DAY_MS) // 1000, 'quelle': 'Binance' if typ == 'trend' else 'Bitget'}
+    if typ == 'trend':
+        if len(c) < 199:
+            return None
+        m49, m199 = sum(c[-49:]) / 49, sum(c[-199:]) / 199
+        px = min(m49, m199) if side == 'short' else max(m49, m199)
+        info.update(regel='SMA50/200', sma50=m49, sma200=m199, welche='SMA50' if px == m49 else 'SMA200')
+    else:
+        if len(c) < 9:
+            return None
+        px = sum(c[-9:]) / 9
+        info.update(regel='SMA10')
+        if tag_ms is not None and d0 <= tag_ms:
+            info['ab_ms'] = tag_ms + DAY_MS            # erst Schluesse nach dem Unlock-Tag zaehlen
+        if tag_ms is not None and d0 >= tag_ms + 14 * DAY_MS:
+            info['frist'] = True                       # Tag +14: schliesst heute Abend auf jeden Fall
+    info['px'] = px
+    info['pnl'] = upnl_fn(px)
+    info['jenseits'] = bool(mark) and (mark >= px if side == 'short' else mark <= px)
+    return info
 
 
 def paper_positions(s, prices):
@@ -377,7 +433,7 @@ def paper_positions(s, prices):
         sym = symbol or EVO_SYM.get(coin, coin) + 'USDT'
         mark = prices.get(sym)
         upnl = max(-margin, upnl_fn(mark)) if mark and entry else 0.0
-        out.append({'symbol': f'{coin}/USDT:USDT', 'side': side, 'size': None, 'entry': entry, 'mark': mark, 'upnl': upnl,
+        out.append({'_upnl': lambda x, f=upnl_fn, m=margin: max(-m, f(x)), 'symbol': f'{coin}/USDT:USDT', 'side': side, 'size': None, 'entry': entry, 'mark': mark, 'upnl': upnl,
                     'leverage': lev, 'liq': liq, 'liq_pct': abs(mark - liq) / mark * 100 if mark and liq else None,
                     'notional': margin * lev, 'margin': margin, 'opened': opened, 'sl': sl, 'tp': tp, 'trail': trail,
                     'trail_cb': trail_cb, 'nosl': nosl, 'art': art, 'ziel': ziel})
@@ -413,6 +469,11 @@ def paper_positions(s, prices):
         row('BTC', 'long' if side == 1 else 'short', e, lev, bt['margin'], bt_pnl, bt['t_ms'],
             e * (1 + (1 / lev - 0.005) * (-1 if side == 1 else 1)), 'BTC-Trend ' + ('Long' if side == 1 else 'Short'),
             {'typ': 'trend', 'seite': side})
+        try:
+            r = out[-1]
+            r['aus'] = evo_tagesausstieg('trend', r['side'], daily_closes('binance', 'BTCUSDT', 205), r['mark'], r['_upnl'])
+        except Exception as ex:
+            log.warning('BTC-Trend-Ausstieg nicht berechenbar: %s', ex)
 
     for u in ((s.get('unlock') or {}).get('pos') or {}).values():
         e, st = u['entry_px'], u.get('stake', 0.0)
@@ -420,6 +481,12 @@ def paper_positions(s, prices):
             u.get('entry_ms'), e * 1.95, 'Unlock-Short', {'typ': 'unlock', 'tag_ms': u.get('tag_ms'),
                                                           'frist_ms': (u.get('tag_ms') or 0) + 14 * 86_400_000},
             symbol=u.get('symbol'))
+        try:
+            r = out[-1]
+            r['aus'] = evo_tagesausstieg('unlock', 'short', daily_closes('bitget', u.get('symbol') or u['coin'] + 'USDT', 15),
+                                         r['mark'], r['_upnl'], u.get('tag_ms'))
+        except Exception as ex:
+            log.warning('Unlock-Ausstieg %s nicht berechenbar: %s', u.get('coin'), ex)
 
     for coin, cs in (s.get('baer') or {}).items():          # Bär-Short (Regel derzeit aus)
         pos = cs.get('pos')
@@ -434,6 +501,8 @@ def paper_positions(s, prices):
             row(coin, 'long', a, 2, cs['stake'], lambda m, a=a, st=cs['stake']: st * 2 * (m * (1 - EVO_SPREAD) / a - 1 - 0.0008),
                 pos.get('t'), a * (1 - 1 / 2 + EVO_LIQ_BUFFER), 'Envelope-Long', {'typ': 'mitte'}, sl=a * 0.75,
                 tp=(max(hi) + min(lo)) / 2 if hi and lo else None, nosl=False)
+    for r in out:
+        r.pop('_upnl', None)
     return out
 
 

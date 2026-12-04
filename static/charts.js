@@ -566,6 +566,7 @@ function drawPositions(box, rows, withBot, limit) {
       <div><span>${longs} Long</span><span>${rows.length - longs} Short</span></div></div>
     <div class="seg wrap" role="group" aria-label="Sortierung"></div><div class="plist"></div>
     <div class="lbl">Balken: links der Stop, rechts das Ziel (Take-Profit oder Trailing-Start), Strich = Einstieg, Punkt = Kurs. Gefärbt ist, wie weit der Kurs schon gelaufen ist. Rechts der Abstand zum Stop-Loss: rot unter 2 %, gelb unter 5 %. Antippen zeigt die genaue Preisleiter.</div>
+    ${rows.some((p) => p.aus) ? '<div class="lbl"><b class="rk">Lila Marke</b> (evobot) = Ausstieg nach Tagesschluss: schließt der Tag (01:00 Uhr) jenseits davon, steigt der Bot beim Tageswechsel aus. Sie wandert täglich mit dem gleitenden Schnitt. Ohne Stop-Loss zeigt der Balken dann nur den Bereich um Einstieg, Kurs und Marke.</div>' : ''}
     ${rows.some((p) => p.renko) ? '<div class="lbl"><b class="rk">Lila Marke</b> = nächster Renko-Gegenstein: schließt eine Kerze jenseits davon, steigt der Bot beim nächsten Lauf aus. Sie rückt nach, sobald ein neuer Stein in Gewinnrichtung entsteht.</div>' : ''}
     ${rows.some((p) => p.nosl) ? '<div class="lbl">Ohne Stop-Loss (Regel): rot ist dann die Liquidation, rechts „Liq“ = Abstand dorthin. Ausstieg nach Zeit, Trend oder Ziel – antippen zeigt, wann.</div>' : ''}`;
   const seg = box.querySelector('.seg');
@@ -577,23 +578,30 @@ function drawPositions(box, rows, withBot, limit) {
   });
   // Fortschritt statt Preisleiter: links Stop (bzw. Liquidation), rechts Ziel (TP oder Trailing-Start), Strich = Einstieg, Punkt = Kurs
   const prog = (p) => {
-    const stop = stopOf(p), goal = p.tp || p.trail || null, rk = p.renko;
+    let stop = stopOf(p);
+    const goal = p.tp || p.trail || null, rk = p.renko || p.aus;
     if (!stop || !p.mark || !p.entry || stop === p.entry) return { html: '', say: '' };
     let end = goal || p.entry + (p.entry - stop);   // ohne Ziel: gleich weit wie der Stop, rechts offen
+    if (p.aus && !p.sl && !goal) {   // evobot ohne SL: Liquidation weit weg -> Balken nur um Einstieg, Kurs und Ausstieg
+      const v = [p.entry, p.mark, p.aus.px], dir = p.side === 'short' ? -1 : 1;
+      const lossX = dir > 0 ? Math.min(...v) : Math.max(...v), gainX = dir > 0 ? Math.max(...v) : Math.min(...v);
+      const pad = Math.max(Math.abs(gainX - lossX), p.entry * 0.01) * 0.15;
+      stop = lossX - dir * pad; end = gainX + dir * pad;
+    }
     // Ohne festes Ziel: rechts bis hinter den Kurs, damit Kurs und Renko-Marke nicht am Rand kleben
     if (!goal && rk && (p.mark - end) * (end - stop) > -1e-12) end = p.mark + (p.mark - stop) * 0.15;
     const f = (v) => Math.max(0, Math.min(1, (v - stop) / (end - stop)));
     const e = f(p.entry), c = f(p.mark), good = c >= e;
     const fill = good ? `left:${(e * 100).toFixed(1)}%;width:${((c - e) * 100).toFixed(1)}%` : `left:${(c * 100).toFixed(1)}%;width:${((e - c) * 100).toFixed(1)}%`;
     const share = Math.round((good ? (c - e) / (1 - e || 1) : (e - c) / (e || 1)) * 100);
-    const say = rk ? renkoSay(p)
+    const say = p.renko ? renkoSay(p) : p.aus ? ausSay(p)
       : good ? (goal ? `${share} % des Wegs zum ${p.tp ? 'Ziel' : 'Trailing-Start'}` : 'im Plus · kein festes Ziel')
       : `${share} % des Wegs zum ${p.sl ? 'Stop' : 'Liquidationspreis'}`;
     const rx = rk && !rk.done ? f(rk.px) : null;
     return {
-      good: rk ? (rk.done ? p.upnl ?? 0 : rk.pnl ?? 0) >= 0 : good, say,
+      good: rk ? (rk.done || rk.jenseits ? p.upnl ?? 0 : rk.pnl ?? 0) >= 0 : good, say,
       html: `<div class="ptrack" aria-hidden="true"><i class="pfill ${good ? 'up' : 'down'}" style="${fill}"></i><i class="pent" style="left:${(e * 100).toFixed(1)}%"></i>
-        ${rx != null ? `<i class="pren" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
+        ${rx != null ? `<i class="pren${rk.ab_ms ? ' pend' : ''}" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
     };
   };  const list = box.querySelector('.plist');
   const sorted = [...rows].sort(sorts[posSort][1]);
@@ -617,8 +625,9 @@ function drawPositions(box, rows, withBot, limit) {
       <div class="pmini">${pr.html}<span class="pdist ${dc}">${d == null ? 'kein SL' : `${p.sl ? 'SL' : 'Liq'} ${nf(d, 1)} %`}</span></div>${pr.say ? `<div class="psay ${pr.good ? 'up' : 'down'}">${pr.say}</div>` : ''}
       ${open ? `<div class="pdet"><div class="grid4"><span>Einstieg<b>${price(p.entry)}</b></span><span>Aktuell<b>${price(p.mark)}</b></span>
           ${p.nosl && !p.sl ? `<span>Stop-Loss<b class="muted">keiner · Liq ${price(p.liq)}</b></span>` : `<span>${p.nosl ? 'Trailing-Stop' : 'SL'}<b class="${p.sl ? 'down' : 'warn'}">${p.sl ? price(p.sl) : 'FEHLT'}</b></span>`}${!p.tp && p.renko ? `<span>Renko-Ausstieg<b class="rk">${p.renko.done ? 'jetzt' : price(p.renko.px)}</b></span>`
+            : !p.tp && p.aus ? `<span>Ausstieg (${esc(p.aus.regel)})<b class="rk">${price(p.aus.px)}</b></span>`
             : `<span>${!p.tp && p.trail ? 'Trailing ab' : 'TP'}<b class="${p.tp || p.trail ? 'up' : 'muted'}">${p.tp ? price(p.tp) : p.trail ? price(p.trail) : '—'}</b></span>`}</div>
-        ${p.ziel ? `<div class="lbl">Ausstieg: <b>${esc(zielText(p.ziel))}</b></div>` : ''}${p.renko ? renkoDetail(p) : ''}
+        ${p.ziel ? `<div class="lbl">Ausstieg: <b>${esc(zielText(p.ziel))}</b></div>` : ''}${p.renko ? renkoDetail(p) : ''}${p.aus ? ausDetail(p) : ''}
         ${ladder(p, slFirst, liqCol)}
         <div class="lbl">Größe ${nf(p.notional || 0)} USDT · Margin ${nf(p.margin || 0)} USDT${p.opened ? ` · offen seit ${timeStr(p.opened)}` : ''}</div>
         ${withBot ? `<a class="pgo" href="#/bot/${encodeURIComponent(p.bot)}">zur ${esc(p.bot)}-Seite ›</a>` : ''}</div>` : ''}`;
@@ -631,6 +640,28 @@ function drawPositions(box, rows, withBot, limit) {
     row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(ev); } });
     list.appendChild(row);
   });
+}
+
+// Tagesschluss-Ausstieg (evobot BTC-Trend / Unlock-Short): Satz unter dem Balken und Absatz in den Details
+function ausSay(p) {
+  const a = p.aus, ueber = p.side === 'short' ? 'über' : 'unter', dt = (ms) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+  const res = a.pnl != null ? ` ${signed(a.pnl)}` : '';
+  if (a.frist) return `Frist endet heute · Ausstieg beim Tageswechsel (jetzt ${signed(p.upnl)})`;
+  if (a.ab_ms) return `Ziel-Regel ab ${dt(a.ab_ms)} · heute wäre es Schluss ${ueber} ${price(a.px)} →${res}`;
+  if (a.jenseits) return `Kurs schon ${ueber} ${price(a.px)} · schließt der Tag so: Ausstieg (jetzt ${signed(p.upnl)})`;
+  return `Tagesschluss ${ueber} ${price(a.px)} (${nf(Math.abs(a.px / p.mark - 1) * 100, 1)} %) → Ausstieg${res}`;
+}
+function ausDetail(p) {
+  const a = p.aus, short = p.side === 'short', at = new Date(a.close_at * 1000);
+  const hm = at.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const was = a.regel === 'SMA10' ? 'Tages-SMA10 (Schnitt der 9 Vortage)'
+    : `${short ? 'niedrigeren' : 'höheren'} von SMA50 (${price(a.sma50)}) und SMA200 (${price(a.sma200)}) – jetzt ${esc(a.welche)}`;
+  return `<div class="lbl rkbox"><b class="rk">Ausstieg nach Tagesschluss:</b> schließt der Tag (um ${hm}) ${short ? 'über' : 'unter'} <b class="mono">${price(a.px)}</b>,
+      steigt ${esc(p.bot || 'der Bot')} beim Tageswechsel aus – Ergebnis dann etwa <b class="mono ${cls(a.pnl)}">${a.pnl != null ? signed(a.pnl) : '–'} USDT</b>.
+      Schwelle = ${was}, Tageskerzen von ${esc(a.quelle)}.
+      ${a.ab_ms ? `<br><b>Gilt erst ab dem Schluss am ${new Date(a.ab_ms).toLocaleDateString('de-DE')}</b> (Tag nach dem Unlock) – bis dahin zählt nur die Frist.` : ''}
+      ${a.frist ? '<br><b>Heute ist Tag +14:</b> beim Tageswechsel schließt die Position auf jeden Fall.' : ''}
+    <br><span class="muted">Zählt nur der Tagesschluss; die Schwelle wandert täglich mit dem Schnitt. Ausstieg per Market-Order.</span></div>`;
 }
 
 // Renko-Ausstieg (zerobot): Satz unter dem Balken und Absatz in den Details

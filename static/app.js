@@ -746,7 +746,7 @@ function ladder(p, slFirst, liqCol) {
   const showLiq = p.liq && !slFirst;
   const trail = !p.tp && p.trail ? p.trail : null;
   const marks = [['S', p.sl, 'var(--down)', 0], ['T', p.tp, 'var(--up)', 0], ['A', trail, 'var(--up)', 0], ['E', p.entry, 'var(--muted)', 1], ['L', showLiq ? p.liq : null, 'var(--down)', 1],
-    ['R', p.renko && !p.renko.done ? p.renko.px : null, 'var(--b4)', 0]]
+    ['R', p.renko && !p.renko.done ? p.renko.px : null, 'var(--b4)', 0], ['X', p.aus ? p.aus.px : null, 'var(--b4)', 0]]
     .filter((m) => m[1]);
   const vals = [...marks.map((m) => m[1]), p.mark];
   let lo = Math.min(...vals), hi = Math.max(...vals);
@@ -770,6 +770,7 @@ function ladder(p, slFirst, liqCol) {
       ${trail ? `<span><i style="background:var(--up)"></i>A = Trailing-Start <b class="mono">${nf(Math.abs(trail / p.mark - 1) * 100, 1)} %</b> entfernt</span>
         <span class="tnote">Ab ${price(trail)} folgt der Stop dem Kurs mit ${p.trail_cb != null ? nf(p.trail_cb, 1) + ' %' : 'festem'} Abstand. Kein festes Ziel (Pfeil).</span>`
         : p.renko && !p.tp ? '<span><i style="background:var(--b4)"></i>Kein festes Take-Profit – Ausstieg am Renko-Gegenstein R (siehe oben)</span>'
+        : p.aus && !p.tp ? `<span><i style="background:var(--b4)"></i>X = Ausstieg bei Tagesschluss ${p.side === 'short' ? 'über' : 'unter'} <b class="mono">${nf(Math.abs(p.aus.px / p.mark - 1) * 100, 1)} %</b> entfernt</span>`
         : p.ziel && !p.tp ? '<span><i style="background:var(--up)"></i>Kein festes Take-Profit – Ausstieg siehe oben</span>'
         : `<span><i style="background:var(--up)"></i>T = Take-Profit${toTp != null ? ` <b class="mono">${nf(toTp, 1)} %</b> entfernt` : ' —'}</span>`}
       <span><i style="background:var(--muted)"></i>E = Einstieg · ● = Kurs <b class="mono ${cls(pct(p.entry) * -1)}">${signed(-pct(p.entry), 1)} %</b></span>

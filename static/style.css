@@ -613,4 +613,5 @@ svg.kanal .kpr { font: 700 11px var(--mono); }
 /* Renko-Ausstieg (zerobot): lila Marke auf dem Positionsbalken */
 .ptrack .pren { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--b4); box-shadow: 0 0 0 1.5px var(--card); }
 b.rk { color: var(--b4); }
+.ptrack .pren.pend { opacity: .45; }
 .rkbox { line-height: 1.45; }
