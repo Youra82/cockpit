@@ -566,7 +566,7 @@ function drawPositions(box, rows, withBot, limit) {
       <div><span>${longs} Long</span><span>${rows.length - longs} Short</span></div></div>
     <div class="seg wrap" role="group" aria-label="Sortierung"></div><div class="plist"></div>
     <div class="lbl">Balken: links der Stop, rechts das Ziel (Take-Profit oder Trailing-Start), Strich = Einstieg, Punkt = Kurs. Gefärbt ist, wie weit der Kurs schon gelaufen ist. Rechts der Abstand zum Stop-Loss: rot unter 2 %, gelb unter 5 %. Antippen zeigt die genaue Preisleiter.</div>
-    ${rows.some((p) => p.aus) ? '<div class="lbl"><b class="rk">Lila Marke</b> (evobot) = Ausstieg nach Tagesschluss: schließt der Tag (01:00 Uhr) jenseits davon, steigt der Bot beim Tageswechsel aus. Sie wandert täglich mit dem gleitenden Schnitt. Ohne Stop-Loss zeigt der Balken dann nur den Bereich um Einstieg, Kurs und Marke.</div>' : ''}
+    ${rows.some((p) => p.aus) ? '<div class="lbl"><b class="rk">Lila Marke</b> (evobot) = Ausstieg nach Tagesschluss: schließt der Tag (01:00 Uhr) jenseits davon, steigt der Bot beim Tageswechsel aus. Sie wandert täglich mit dem gleitenden Schnitt. <b class="down">Roter Strich</b> = mitlaufender Trailing-Stop des BTC-Shorts (8 % über dem Tief seit Einstieg, greift auf der 1h-Kerze). Ohne festen Stop-Loss zeigt der Balken nur den Bereich um Einstieg, Kurs und Marken.</div>' : ''}
     ${rows.some((p) => p.renko) ? '<div class="lbl"><b class="rk">Lila Marke</b> = nächster Renko-Gegenstein: schließt eine Kerze jenseits davon, steigt der Bot beim nächsten Lauf aus. Sie rückt nach, sobald ein neuer Stein in Gewinnrichtung entsteht.</div>' : ''}
     ${rows.some((p) => p.nosl) ? '<div class="lbl">Ohne Stop-Loss (Regel): rot ist dann die Liquidation, rechts „Liq“ = Abstand dorthin. Ausstieg nach Zeit, Trend oder Ziel – antippen zeigt, wann.</div>' : ''}`;
   const seg = box.querySelector('.seg');
@@ -582,8 +582,8 @@ function drawPositions(box, rows, withBot, limit) {
     const goal = p.tp || p.trail || null, rk = p.renko || p.aus;
     if (!stop || !p.mark || !p.entry || stop === p.entry) return { html: '', say: '' };
     let end = goal || p.entry + (p.entry - stop);   // ohne Ziel: gleich weit wie der Stop, rechts offen
-    if (p.aus && !p.sl && !goal) {   // evobot ohne SL: Liquidation weit weg -> Balken nur um Einstieg, Kurs und Ausstieg
-      const v = [p.entry, p.mark, p.aus.px], dir = p.side === 'short' ? -1 : 1;
+    if (p.aus && (!p.sl || p.nosl) && !goal) {   // evobot ohne festen SL: Balken nur um Einstieg, Kurs, Ausstieg (und Trailing-Stop)
+      const v = [p.entry, p.mark, p.aus.px, ...(p.sl ? [p.sl] : [])], dir = p.side === 'short' ? -1 : 1;
       const lossX = dir > 0 ? Math.min(...v) : Math.max(...v), gainX = dir > 0 ? Math.max(...v) : Math.min(...v);
       const pad = Math.max(Math.abs(gainX - lossX), p.entry * 0.01) * 0.15;
       stop = lossX - dir * pad; end = gainX + dir * pad;
@@ -597,11 +597,11 @@ function drawPositions(box, rows, withBot, limit) {
     const say = p.renko ? renkoSay(p) : p.aus ? ausSay(p)
       : good ? (goal ? `${share} % des Wegs zum ${p.tp ? 'Ziel' : 'Trailing-Start'}` : 'im Plus · kein festes Ziel')
       : `${share} % des Wegs zum ${p.sl ? 'Stop' : 'Liquidationspreis'}`;
-    const rx = rk && !rk.done ? f(rk.px) : null;
+    const rx = rk && !rk.done ? f(rk.px) : null, sx = p.aus && p.sl ? f(p.sl) : null;
     return {
-      good: rk ? (rk.done || rk.jenseits ? p.upnl ?? 0 : rk.pnl ?? 0) >= 0 : good, say,
+      good: rk ? (rk.stop ? rk.stop_pnl ?? 0 : rk.done || rk.jenseits ? p.upnl ?? 0 : rk.pnl ?? 0) >= 0 : good, say,
       html: `<div class="ptrack" aria-hidden="true"><i class="pfill ${good ? 'up' : 'down'}" style="${fill}"></i><i class="pent" style="left:${(e * 100).toFixed(1)}%"></i>
-        ${rx != null ? `<i class="pren${rk.ab_ms ? ' pend' : ''}" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
+        ${rx != null ? `<i class="pren${rk.ab_ms ? ' pend' : ''}" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}${sx != null ? `<i class="pstp" style="left:${(sx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
     };
   };  const list = box.querySelector('.plist');
   const sorted = [...rows].sort(sorts[posSort][1]);
@@ -646,6 +646,7 @@ function drawPositions(box, rows, withBot, limit) {
 function ausSay(p) {
   const a = p.aus, ueber = p.side === 'short' ? 'über' : 'unter', dt = (ms) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
   const res = a.pnl != null ? ` ${signed(a.pnl)}` : '';
+  if (a.stop) return `Trailing-Stop ${price(a.stop)} (${nf(Math.abs(a.stop / p.mark - 1) * 100, 1)} %) → ${signed(a.stop_pnl)} · sonst Tagesschluss ${ueber} ${price(a.px)}`;
   if (a.frist) return `Frist endet heute · Ausstieg beim Tageswechsel (jetzt ${signed(p.upnl)})`;
   if (a.ab_ms) return `Ziel-Regel ab ${dt(a.ab_ms)} · heute wäre es Schluss ${ueber} ${price(a.px)} →${res}`;
   if (a.jenseits) return `Kurs schon ${ueber} ${price(a.px)} · schließt der Tag so: Ausstieg (jetzt ${signed(p.upnl)})`;
@@ -661,6 +662,7 @@ function ausDetail(p) {
       Schwelle = ${was}, Tageskerzen von ${esc(a.quelle)}.
       ${a.ab_ms ? `<br><b>Gilt erst ab dem Schluss am ${new Date(a.ab_ms).toLocaleDateString('de-DE')}</b> (Tag nach dem Unlock) – bis dahin zählt nur die Frist.` : ''}
       ${a.frist ? '<br><b>Heute ist Tag +14:</b> beim Tageswechsel schließt die Position auf jeden Fall.' : ''}
+      ${a.stop ? `<br><b class="down">Vorher greift meist der Trailing-Stop:</b> steigt eine 1h-Kerze bis <b class="mono">${price(a.stop)}</b> (8 % über dem Tief seit Einstieg), schließt ${esc(p.bot || 'der Bot')} den Short beim nächsten Lauf – Ergebnis etwa <b class="mono ${cls(a.stop_pnl)}">${signed(a.stop_pnl)} USDT</b>. Der Stop wandert mit jedem neuen Tief nach unten.` : ''}
     <br><span class="muted">Zählt nur der Tagesschluss; die Schwelle wandert täglich mit dem Schnitt. Ausstieg per Market-Order.</span></div>`;
 }
 

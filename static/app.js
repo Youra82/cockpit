@@ -763,7 +763,7 @@ function ladder(p, slFirst, liqCol) {
   const toSl = p.sl ? Math.abs(p.mark / p.sl - 1) * 100 : null, toTp = p.tp ? Math.abs(p.tp / p.mark - 1) * 100 : null;
   return `<svg class="ladder" viewBox="0 0 320 58" role="img" aria-label="Preisleiter">
       <line x1="${X0}" x2="${X1}" y1="29" y2="29" stroke="var(--line)" stroke-width="2"/>
-      ${zone(p.sl, p.entry, 'var(--down)')}${zone(p.entry, p.tp, 'var(--up)')}${tail}${ticks}
+      ${zone(p.sl, p.entry, p.sl && (p.sl - p.entry) * (p.side === 'short' ? -1 : 1) > 0 ? 'var(--up)' : 'var(--down)')}${zone(p.entry, p.tp, 'var(--up)')}${tail}${ticks}
       <circle cx="${x(p.mark).toFixed(1)}" cy="29" r="6" fill="var(--text)" stroke="var(--card)" stroke-width="2.5"/></svg>
     <div class="ladtxt"><span><i style="background:var(--down)"></i>${p.nosl && !p.sl ? 'Kein Stop-Loss (Regel) – Verlustgrenze ist die Liquidation L'
       : `S = ${p.nosl ? 'Trailing-Stop' : 'Stop-Loss'}${toSl != null ? ` <b class="mono">${nf(toSl, 1)} %</b> entfernt` : ' <b class="warn">fehlt</b>'}`}</span>

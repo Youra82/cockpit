@@ -364,6 +364,7 @@ def bitget_prices(max_age=55):
 EVO_SYM = {'1000PEPE': 'PEPE', '1000SHIB': 'SHIB'}
 EVO_LIQ_BUFFER, EVO_SPREAD, EVO_FEE = 0.01, 0.0005, 0.0006
 EVO_KA, EVO_KC = 1.0, 2.0
+EVO_BT_TRAIL_AB, EVO_BT_TRAIL_ABSTAND = 0.10, 0.08     # btc_trend.TRAIL_AB / TRAIL_ABSTAND (Short-Trailing §58)
 EVO_ART = {'crash': 'Crash-Long', 'pump': 'Pump-Long'}
 DAY_MS = 86_400_000
 _DAILY = {}      # (Quelle, Symbol) -> {'tag', 'rows', 'retry'}
@@ -466,12 +467,19 @@ def paper_positions(s, prices):
             else:
                 gross = n * (1 - m * (1 + EVO_SPREAD) / (e * (1 - EVO_SPREAD))); fund = 0.05
             return gross - n * EVO_FEE * 2 - n * fund * days / 365
+        tr, bsl, btr, bcb = bt.get('trail') if side == -1 else None, None, None, None
+        if tr and tr.get('aktiv'):
+            bsl = tr['ext'] * (1 + EVO_BT_TRAIL_ABSTAND)            # Stop laeuft mit dem Tief seit Einstieg
+        elif tr:
+            btr, bcb = e * (1 - EVO_BT_TRAIL_AB), 100 * EVO_BT_TRAIL_ABSTAND
         row('BTC', 'long' if side == 1 else 'short', e, lev, bt['margin'], bt_pnl, bt['t_ms'],
             e * (1 + (1 / lev - 0.005) * (-1 if side == 1 else 1)), 'BTC-Trend ' + ('Long' if side == 1 else 'Short'),
-            {'typ': 'trend', 'seite': side})
+            {'typ': 'trend', 'seite': side}, sl=bsl, trail=btr, trail_cb=bcb)
         try:
             r = out[-1]
             r['aus'] = evo_tagesausstieg('trend', r['side'], daily_closes('binance', 'BTCUSDT', 205), r['mark'], r['_upnl'])
+            if r['aus'] and bsl:
+                r['aus'].update(stop=bsl, stop_pnl=r['_upnl'](bsl))
         except Exception as ex:
             log.warning('BTC-Trend-Ausstieg nicht berechenbar: %s', ex)
 
