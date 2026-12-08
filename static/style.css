@@ -614,5 +614,6 @@ svg.kanal .kpr { font: 700 11px var(--mono); }
 .ptrack .pren { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--b4); box-shadow: 0 0 0 1.5px var(--card); }
 b.rk { color: var(--b4); }
 .ptrack .pren.pend { opacity: .45; }
+.ptrack .pren.paus { top: -6px; bottom: -6px; width: 4px; margin-left: -2px; border-radius: 0; box-shadow: none; background: repeating-linear-gradient(to bottom, var(--b4) 0 4px, transparent 4px 6px); }
 .ptrack .pstp { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--down); box-shadow: 0 0 0 1.5px var(--card); }
 .rkbox { line-height: 1.45; }

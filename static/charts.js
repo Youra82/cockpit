@@ -565,8 +565,8 @@ function drawPositions(box, rows, withBot, limit) {
     <div class="pls"><div class="bar"><i style="flex:${longs};background:var(--up)"></i><i style="flex:${rows.length - longs};background:var(--down)"></i></div>
       <div><span>${longs} Long</span><span>${rows.length - longs} Short</span></div></div>
     <div class="seg wrap" role="group" aria-label="Sortierung"></div><div class="plist"></div>
-    <div class="lbl">Balken: links der Stop, rechts das Ziel (Take-Profit oder Trailing-Start), Strich = Einstieg, Punkt = Kurs. Gefärbt ist, wie weit der Kurs schon gelaufen ist. Rechts der Abstand zum Stop-Loss: rot unter 2 %, gelb unter 5 %. Antippen zeigt die genaue Preisleiter.</div>
-    ${rows.some((p) => p.aus) ? '<div class="lbl"><b class="rk">Lila Marke</b> (evobot) = Ausstieg nach Tagesschluss: schließt der Tag (01:00 Uhr) jenseits davon, steigt der Bot beim Tageswechsel aus. Sie wandert täglich mit dem gleitenden Schnitt. <b class="down">Roter Strich</b> = mitlaufender Trailing-Stop des BTC-Shorts (8 % über dem Tief seit Einstieg, greift auf der 1h-Kerze). Ohne festen Stop-Loss zeigt der Balken nur den Bereich um Einstieg, Kurs und Marken.</div>' : ''}
+    <div class="lbl">Balken: links der Stop, rechts das Ziel (Take-Profit oder Trailing-Start; evobot hat keinen TP, siehe unten), Strich = Einstieg, Punkt = Kurs. Gefärbt ist, wie weit der Kurs schon gelaufen ist. Rechts der Abstand zum Stop-Loss: rot unter 2 %, gelb unter 5 %. Antippen zeigt die genaue Preisleiter.</div>
+    ${rows.some((p) => p.aus) ? `<div class="lbl"><b class="rk">Gestrichelte lila Marke</b> (evobot) = <b>kein Take-Profit</b>: Sie löst beim Berühren nicht aus. Geprüft wird nur einmal am Tag um ${ausUhr(rows.find((p) => p.aus).aus)} Uhr mit dem Tagesschluss – liegt er jenseits der Marke, steigt der Bot beim Tageswechsel aus. Ausschläge im Tagesverlauf zählen nicht. Die Marke wandert täglich mit dem gleitenden Schnitt. <b class="down">Roter Strich</b> = mitlaufender Trailing-Stop des BTC-Shorts (8 % über dem Tief seit Einstieg, greift auf der 1h-Kerze). Ohne festen Stop-Loss zeigt der Balken nur den Bereich um Einstieg, Kurs und Marken.</div>` : ''}
     ${rows.some((p) => p.renko) ? '<div class="lbl"><b class="rk">Lila Marke</b> = nächster Renko-Gegenstein: schließt eine Kerze jenseits davon, steigt der Bot beim nächsten Lauf aus. Sie rückt nach, sobald ein neuer Stein in Gewinnrichtung entsteht.</div>' : ''}
     ${rows.some((p) => p.nosl) ? '<div class="lbl">Ohne Stop-Loss (Regel): rot ist dann die Liquidation, rechts „Liq“ = Abstand dorthin. Ausstieg nach Zeit, Trend oder Ziel – antippen zeigt, wann.</div>' : ''}`;
   const seg = box.querySelector('.seg');
@@ -601,7 +601,7 @@ function drawPositions(box, rows, withBot, limit) {
     return {
       good: rk ? (rk.stop ? rk.stop_pnl ?? 0 : rk.done || rk.jenseits ? p.upnl ?? 0 : rk.pnl ?? 0) >= 0 : good, say,
       html: `<div class="ptrack" aria-hidden="true"><i class="pfill ${good ? 'up' : 'down'}" style="${fill}"></i><i class="pent" style="left:${(e * 100).toFixed(1)}%"></i>
-        ${rx != null ? `<i class="pren${rk.ab_ms ? ' pend' : ''}" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}${sx != null ? `<i class="pstp" style="left:${(sx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
+        ${rx != null ? `<i class="pren${p.aus ? ' paus' : ''}${rk.ab_ms ? ' pend' : ''}" style="left:${(rx * 100).toFixed(1)}%"></i>` : ''}${sx != null ? `<i class="pstp" style="left:${(sx * 100).toFixed(1)}%"></i>` : ''}<i class="pcur" style="left:${(c * 100).toFixed(1)}%"></i>${goal || rk ? '' : '<i class="popen"></i>'}</div>`,
     };
   };  const list = box.querySelector('.plist');
   const sorted = [...rows].sort(sorts[posSort][1]);
@@ -643,21 +643,26 @@ function drawPositions(box, rows, withBot, limit) {
 }
 
 // Tagesschluss-Ausstieg (evobot BTC-Trend / Unlock-Short): Satz unter dem Balken und Absatz in den Details
+// Pruefzeit des Tagesschlusses (Ortszeit) und Restzeit bis dahin
+function ausUhr(a) { return new Date(a.close_at * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); }
+function ausBis(a) {
+  const m = Math.max(0, Math.round((a.close_at * 1000 - Date.now()) / 60000));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+}
 function ausSay(p) {
   const a = p.aus, ueber = p.side === 'short' ? 'über' : 'unter', dt = (ms) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
-  const res = a.pnl != null ? ` ${signed(a.pnl)}` : '';
-  if (a.stop) return `Trailing-Stop ${price(a.stop)} (${nf(Math.abs(a.stop / p.mark - 1) * 100, 1)} %) → ${signed(a.stop_pnl)} · sonst Tagesschluss ${ueber} ${price(a.px)}`;
-  if (a.frist) return `Frist endet heute · Ausstieg beim Tageswechsel (jetzt ${signed(p.upnl)})`;
+  const res = a.pnl != null ? ` ${signed(a.pnl)}` : '', um = `Prüfung ${ausUhr(a)} (in ${ausBis(a)})`;
+  if (a.stop) return `Trailing-Stop ${price(a.stop)} (${nf(Math.abs(a.stop / p.mark - 1) * 100, 1)} %) → ${signed(a.stop_pnl)} · sonst Tagesschluss ${ueber} ${price(a.px)}, ${um}`;
+  if (a.frist) return `Frist endet heute · Ausstieg um ${ausUhr(a)} (in ${ausBis(a)}, jetzt ${signed(p.upnl)})`;
   if (a.ab_ms) return `Ziel-Regel ab ${dt(a.ab_ms)} · heute wäre es Schluss ${ueber} ${price(a.px)} →${res}`;
-  if (a.jenseits) return `Kurs schon ${ueber} ${price(a.px)} · schließt der Tag so: Ausstieg (jetzt ${signed(p.upnl)})`;
-  return `Tagesschluss ${ueber} ${price(a.px)} (${nf(Math.abs(a.px / p.mark - 1) * 100, 1)} %) → Ausstieg${res}`;
+  if (a.jenseits) return `Kurs schon ${ueber} ${price(a.px)} · ${um}: schließt der Tag so → Ausstieg (jetzt ${signed(p.upnl)})`;
+  return `Tagesschluss ${ueber} ${price(a.px)} (${nf(Math.abs(a.px / p.mark - 1) * 100, 1)} %) · ${um} → Ausstieg${res}`;
 }
 function ausDetail(p) {
-  const a = p.aus, short = p.side === 'short', at = new Date(a.close_at * 1000);
-  const hm = at.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const a = p.aus, short = p.side === 'short', hm = ausUhr(a);
   const was = a.regel === 'SMA10' ? 'Tages-SMA10 (Schnitt der 9 Vortage)'
     : `${short ? 'niedrigeren' : 'höheren'} von SMA50 (${price(a.sma50)}) und SMA200 (${price(a.sma200)}) – jetzt ${esc(a.welche)}`;
-  return `<div class="lbl rkbox"><b class="rk">Ausstieg nach Tagesschluss:</b> schließt der Tag (um ${hm}) ${short ? 'über' : 'unter'} <b class="mono">${price(a.px)}</b>,
+  return `<div class="lbl rkbox"><b class="rk">Ausstieg nach Tagesschluss (kein Take-Profit):</b> schließt der Tag (um ${hm}, in ${ausBis(a)}) ${short ? 'über' : 'unter'} <b class="mono">${price(a.px)}</b>,
       steigt ${esc(p.bot || 'der Bot')} beim Tageswechsel aus – Ergebnis dann etwa <b class="mono ${cls(a.pnl)}">${a.pnl != null ? signed(a.pnl) : '–'} USDT</b>.
       Schwelle = ${was}, Tageskerzen von ${esc(a.quelle)}.
       ${a.ab_ms ? `<br><b>Gilt erst ab dem Schluss am ${new Date(a.ab_ms).toLocaleDateString('de-DE')}</b> (Tag nach dem Unlock) – bis dahin zählt nur die Frist.` : ''}
