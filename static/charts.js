@@ -544,7 +544,7 @@ function drawTradeChart(box, t, data, note) {
     const step = niceTicks(lo, hi, 4);
     const dec = step.length > 1 ? Math.max(0, Math.min(6, -Math.floor(Math.log10(step[1] - step[0])))) : 4;
     // fibot: Stop/Ziel stehen an der Preisachse -> Skalenwerte daneben weglassen
-    const tags = S && tradeIn ? [S.sl, S.tp].map(y) : [];
+    const tags = S && tradeIn ? [S.limit, S.sl, S.tp].filter((v) => v != null).map(y) : [];
     step.forEach((v) => { svgEl('line', { x1: X0, x2: X1, y1: y(v), y2: y(v), class: 'grid' }, svg); if (!tags.some((ty) => Math.abs(ty - y(v)) < 10)) svgText(svg, X1 + 4, y(v) + 3, nf(v, dec)); });
     if (tradeIn) [t.open_price, t.close_price].forEach((v) => svgEl('line', { x1: X0, x2: X1, y1: y(v), y2: y(v), class: 'link' }, svg));
     svg.appendChild(G);
@@ -566,9 +566,16 @@ function drawTradeChart(box, t, data, note) {
       // Stop und Ziel ab der Fuell-Kerze
       if (tradeIn) {
         const fx = Math.max(X0, xs(S.fill_ts));
-        [[S.sl, '--down', 'Stop'], [S.tp, '--up', 'Ziel']].forEach(([v, c, lab]) => {
-          svgEl('line', { x1: fx, x2: X1, y1: y(v), y2: y(v), stroke: cssVar(c), 'stroke-width': 1, 'stroke-dasharray': '5 3' }, G);
-          const tx = svgText(svg, X1 + 4, y(v) + 3, lab, 'start', true); tx.setAttribute('style', `fill:${cssVar(c)}`);
+        // Einstieg (blau) = Limit, liegt ab B in der Zone -> Linie ab B; Stop/Ziel ab der Fuell-Kerze
+        const lx0 = Math.max(X0, xs(S.b.ts));
+        const tagY = [];
+        [[S.limit, '--accent', 'Einstieg', lx0, '6 3', 1.4], [S.sl, '--down', 'Stop', fx, '5 3', 1], [S.tp, '--up', 'Ziel', fx, '5 3', 1]].forEach(([v, c, lab, x0, dash, w]) => {
+          if (v == null) return;
+          svgEl('line', { x1: x0, x2: X1, y1: y(v), y2: y(v), stroke: cssVar(c), 'stroke-width': w, 'stroke-dasharray': dash }, G);
+          let ty = y(v) + 3;
+          while (tagY.some((o) => Math.abs(o - ty) < 11)) ty += y(v) < y(S.limit) ? -11 : 11;   // Beschriftungen nicht uebereinander
+          tagY.push(ty);
+          const tx = svgText(svg, X1 + 4, ty, lab, 'start', true); tx.setAttribute('style', `fill:${cssVar(c)}`);
         });
       }
     }
