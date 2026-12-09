@@ -227,11 +227,43 @@ def bot_papier(path, sw):
     return not bool((s.get('echtgeld') or {}).get('aktiv', sw['default_live']))
 
 
+def bot_zwilling(path):
+    """True = settings.json "echtgeld": {"zwilling": true} -- das Papierkonto läuft neben Echtgeld als Kontroll-Zwilling
+    weiter (nur zusammen mit aktiv = true wirksam, das prüft apply_mode)."""
+    try:
+        with open(os.path.join(path, 'settings.json'), encoding='utf-8-sig') as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(s, dict) and isinstance(s.get('echtgeld'), dict) and s['echtgeld'].get('zwilling') is True
+
+
+def twin_entry(b):
+    """Zwilling eines Bots mit Schalter: eigener Eintrag '<bot>-zwilling' auf das Papierkonto des Bots. Sichtbar nur,
+    solange der Bot auf Echtgeld steht und zwilling gesetzt ist (apply_mode); sonst inaktiv und nirgends gezählt."""
+    return {'name': b['name'] + TWIN_SUFFIX, 'path': b['path'], 'account': None, 'fp': None, 'cycle': b['cycle'],
+            'account_live': None, 'fp_live': None, 'sw': b['sw'], 'twin_of': b['name']}
+
+
+TWIN_SUFFIX = '-zwilling'
+
+
 def apply_mode(b):
     """Schalter eines Bots anwenden: im Papiermodus zählt er wie ein Papierkonto (kein Bitget-Schlüssel, kein
-    Gesamtkapital), im Echtgeldmodus wie jeder andere Bot mit Bitget-Konto."""
+    Gesamtkapital), im Echtgeldmodus wie jeder andere Bot mit Bitget-Konto. Zwilling-Einträge: Papierkonto des Bots,
+    aber nur bei Echtgeld + zwilling (sonst inaktiv)."""
     sw = b.get('sw')
     if not sw:
+        return
+    if b.get('twin_of'):
+        aktiv = not bot_papier(b['path'], sw) and bot_zwilling(b['path'])
+        b['inaktiv'] = not aktiv
+        b['ohne_sl'] = sw['ohne_sl']
+        if aktiv:   # gleiche Papier-Trade-Historie wie vorher der Papier-Bot (pfp 'paper:<bot>')
+            b.update(modus='zwilling', paper=os.path.join(b['path'], sw['paper']), paper_format=sw['format'],
+                     pfp='paper:' + b['twin_of'], fp=None, account=None)
+        else:
+            b.update(modus='zwilling', paper=None, pfp=None, fp=None, account=None)
         return
     papier = bot_papier(b['path'], sw)
     b['modus'] = 'papier' if papier else 'echtgeld'
@@ -240,7 +272,7 @@ def apply_mode(b):
         b.update(paper=os.path.join(b['path'], sw['paper']), paper_format=sw['format'], pfp='paper:' + b['name'],
                  fp=None, account=None)
     else:
-        b.update(paper=None, fp=b.get('fp_live'), account=b.get('account_live'))
+        b.update(paper=None, pfp=None, fp=b.get('fp_live'), account=b.get('account_live'))
         if sw.get('live_activity'):
             b['activity_file'] = os.path.join(b['path'], sw['live_activity'])
 
@@ -276,6 +308,11 @@ def discover_bots(cfg):
              'account_live': acc, 'fp_live': fp, 'sw': sw}
         apply_mode(b)
         bots.append(b)
+    for b in list(bots):            # Kontroll-Zwilling für jeden Bot, der Papier und Echtgeld kann
+        if b['sw'] and not b['sw'].get('nur_papier') and not b['name'].endswith(TWIN_SUFFIX):
+            t = twin_entry(b)
+            apply_mode(t)
+            bots.append(t)
     return bots
 
 
@@ -1174,7 +1211,11 @@ class Poller(threading.Thread):
         self.renko, self.renko_rows, self.renko_pub = {}, {}, None   # Renko-Ausstieg (zerobot) je (Bot, Coin)
 
     def is_hidden(self, name):
-        """Ausgeblendet: in der App abgeschaltet oder neu gefunden und noch nie bestätigt."""
+        """Ausgeblendet: in der App abgeschaltet oder neu gefunden und noch nie bestätigt. Zwilling: erscheint von
+        selbst, solange er aktiv ist (Echtgeld + zwilling) und sein Bot angezeigt wird."""
+        tw = next((b for b in self.all_bots if b['name'] == name and b.get('twin_of')), None)
+        if tw is not None:
+            return tw.get('inaktiv', True) or name in self.vis['hidden'] or self.is_hidden(tw['twin_of'])
         return name in self.vis['hidden'] or (name not in self.vis['known'] and name not in SWITCH_BOTS)
 
     @property
@@ -1476,8 +1517,9 @@ class Poller(threading.Thread):
                              'available': ps.get('cash'), 'upnl': sum(x['upnl'] for x in ps.get('positions') or []),
                              'positions': [], 'orders': [],
                              'pnl_today': ps.get('pnl_today', 0.0), 'trades_today': ps.get('trades_today', 0),
-                             'error': a.get('error'), 'data_ts': a.get('ts'), 'git': self.git.get(b['name']),
-                             'modus': b.get('modus', 'papier')})
+                             'error': a.get('error'), 'data_ts': a.get('ts'),
+                             'git': self.git.get(b.get('twin_of') or b['name']),
+                             'modus': b.get('modus', 'papier'), 'zwilling_von': b.get('twin_of')})
                 if not running:
                     alerts.append({'level': 'warn', 'bot': b['name'], 'title': 'Papierkonto aktualisiert sich nicht',
                                    'text': a.get('error') or f'konto.json seit über {max(20, b["cycle"] * 3)} min unverändert',
@@ -1587,10 +1629,12 @@ class Poller(threading.Thread):
         items = {item['name']: item for item in bots}
         detected = []
         for b in self.all_bots:
+            if b.get('twin_of') and b.get('inaktiv'):
+                continue                         # Zwilling ohne Echtgeld+zwilling: gibt es gerade nicht
             item = items.get(b['name'])
             act = item['last_activity'] if item else (None if b.get('paper') else last_activity(b['path']))
             running = item['running'] if item else act is not None and now - act < max(20, b['cycle'] * 3) * 60
-            detected.append({'name': b['name'], 'shown': not self.is_hidden(b['name']),
+            detected.append({'name': b['name'], 'shown': not self.is_hidden(b['name']), 'zwilling_von': b.get('twin_of'),
                              'new': b['name'] not in self.vis['known'], 'paper': bool(b.get('paper')),
                              'has_key': bool(b['fp']), 'running': running, 'last_activity': act,
                              'equity': item['equity'] if item else None})
@@ -1651,6 +1695,7 @@ class App:
             self.key = f.read().strip().encode()
         self.token = hmac.new(self.key, str(cfg['password']).encode(), hashlib.sha256).hexdigest()
         self.public, self.candle_cache = None, {}
+        self.setup_lock = threading.Lock()
         self.market_cache, self.market_lock = {}, threading.Lock()
         self.zones_cache, self.zones_busy = {'ts': 0, 'coins': []}, threading.Lock()
         self.baro_cache, self.baro_lock = {'ts': 0, 'data': None}, threading.Lock()
@@ -1910,6 +1955,47 @@ class App:
                 self.candle_cache.clear()
             self.candle_cache[key] = {'tf': tf, 'c': [[int(r[0]), r[1], r[2], r[3], r[4]] for r in rows]}
         return self.candle_cache[key]
+
+    def trade_setup(self, pid):
+        """fibot: Kanal, Punkt A/B, Fib-Zone, Limit/Stop/Ziel eines geschlossenen Trades -- mit fibots eigener Rechnung
+        (fibot_setup.py in fibots Python-Umgebung) fuer die Fuell-Kerze nachgerechnet. Nur oeffentliche Kerzen und die
+        Strategie-Config. Ergebnis je Trade dauerhaft in data/setups.json (ein geschlossener Trade aendert sich nicht)."""
+        t = self.trade(pid)
+        if not t:
+            return None
+        b = next((x for x in self.bots if x['name'] == t.get('bot')), None)
+        if not b or b['name'] != 'fibot':
+            return {'error': 'nur fibot'}
+        path = os.path.join(DATA, 'setups.json')
+        with self.setup_lock:
+            try:
+                with open(path, encoding='utf-8') as f:
+                    cache = json.load(f)
+            except (OSError, ValueError):
+                cache = {}
+            if cache.get(pid, {}).get('v') == 2 or 'Setup nicht nachrechenbar' in cache.get(pid, {}).get('error', ''):
+                return cache[pid]
+            py = next((p for p in (os.path.join(b['path'], '.venv', 'bin', 'python'),
+                                   os.path.join(b['path'], '.venv', 'Scripts', 'python.exe')) if os.path.isfile(p)), None)
+            if not py:
+                return {'error': 'fibot-Umgebung (.venv) nicht gefunden'}
+            entry = t.get('open_price')
+            if not entry:
+                return {'error': 'Einstiegskurs fehlt'}
+            r = subprocess.run([py, os.path.join(BASE, 'fibot_setup.py'), b['path'], t['symbol'], str(int(t['ctime'])),
+                                str(int(t['utime'])), t.get('side') or 'long', repr(float(entry))],
+                               capture_output=True, text=True, timeout=120, cwd=b['path'])
+            try:
+                res = json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                return {'error': (r.stderr.strip().splitlines() or ['keine Ausgabe'])[-1][:160]}
+            if 'setup' in res or 'Setup nicht nachrechenbar' in res.get('error', ''):
+                cache[pid] = res
+                tmp = path + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(cache, f)
+                os.replace(tmp, path)
+            return res
 
     def reports(self):
         """Ergebnis des taeglichen Live-gegen-Backtest-Checks der Bots (reports/latest.json, nur lesen)."""
@@ -2576,6 +2662,12 @@ def make_handler(app):
             if url.path == '/api/trade':
                 t = app.trade(q.get('pid', ''))
                 return self.send_json(t) if t else self.send_json({'error': 'unbekannt'}, 404)
+            if url.path == '/api/setup':
+                try:
+                    res = app.trade_setup(q.get('pid', ''))
+                except Exception as e:
+                    return self.send_json({'error': f'{type(e).__name__}: {str(e)[:120]}'}, 502)
+                return self.send_json(res) if res else self.send_json({'error': 'unbekannt'}, 404)
             if url.path == '/api/candles':
                 try:
                     return self.send_json(app.candles(q['symbol'], int(q['from']), int(q['to'])))

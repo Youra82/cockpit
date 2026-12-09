@@ -481,50 +481,216 @@ function drawTimeline(box, events) {
 }
 
 // ------------------------------------------------------------------ I: Trade im Kerzenchart
-function drawTradeChart(box, t, data) {
-  const C = (data && data.c) || [];
-  if (C.length < 3) return tooFew(box, 'Keine Kerzen für diesen Zeitraum.');
-  const { svg, say } = chartShell(box, 230, 'Kerzenchart des Trades');
+function drawTradeChart(box, t, data, note) {
+  const ALL = (data && data.c) || [];
+  if (ALL.length < 3) return tooFew(box, 'Keine Kerzen für diesen Zeitraum.');
+  const S = data.setup;   // fibot: Kanal, A/B, Zone, Stop, Ziel (fibots Rechnung fuer die Fuell-Kerze)
+  const H = S ? 270 : 230;
+  const { svg, say } = chartShell(box, H, 'Kerzenchart des Trades');
+  box.insertAdjacentHTML('beforeend', `<div class="seg" style="justify-content:space-between">
+    <button data-z="out" aria-label="Rauszoomen">−</button><button data-z="in" aria-label="Reinzoomen">+</button>
+    <button data-z="left" aria-label="Nach links">◀</button><button data-z="right" aria-label="Nach rechts">▶</button>
+    <button data-z="trade">Trade</button><button data-z="all">Alles</button></div>
+    <div class="lbl" style="text-align:center">Zwei Finger: zoomen und schieben · ein Finger: Kerze ablesen</div>`);
   // Papier-Trades ohne gespeicherten Kurs: Schlusskurs der Kerze zum Ein-/Ausstiegszeitpunkt
-  const at = (ms) => (C.find((k, i) => i === C.length - 1 || C[i + 1][0] > ms) || C[C.length - 1])[4];
-  t = { ...t, open_price: t.open_price ?? at(t.ctime), close_price: t.close_price ?? at(t.utime) };
-  const lo0 = Math.min(...C.map((k) => k[3]), t.open_price, t.close_price), hi0 = Math.max(...C.map((k) => k[2]), t.open_price, t.close_price);
-  const pad = (hi0 - lo0) * 0.08 || hi0 * 0.01, lo = lo0 - pad, hi = hi0 + pad;
-  const X0 = 6, X1 = 296, Y0 = 8, Y1 = 196, N = C.length, cw = (X1 - X0) / N;
-  const x = (i) => X0 + i * cw + cw / 2, y = (v) => Y0 + (1 - (v - lo) / (hi - lo)) * (Y1 - Y0);
-  const idx = (ms) => { let i = 0; while (i < N - 1 && C[i + 1][0] <= ms) i++; return i; };
-  const iE = idx(t.ctime), iX = idx(t.utime);
-  svgEl('rect', { x: x(iE) - cw / 2, y: Y0, width: x(iX) - x(iE) + cw, height: Y1 - Y0, fill: cssVar('--accent'), 'fill-opacity': 0.08 }, svg);
-  const step = niceTicks(lo, hi, 4);
-  const dec = step.length > 1 ? Math.max(0, Math.min(6, -Math.floor(Math.log10(step[1] - step[0])))) : 4;
-  step.forEach((v) => { svgEl('line', { x1: X0, x2: X1, y1: y(v), y2: y(v), class: 'grid' }, svg); svgText(svg, X1 + 4, y(v) + 3, nf(v, dec)); });
-  [t.open_price, t.close_price].forEach((v) => svgEl('line', { x1: X0, x2: X1, y1: y(v), y2: y(v), class: 'link' }, svg));
-  C.forEach((k, i) => {
-    const col = cssVar(k[4] >= k[1] ? '--up' : '--down');
-    svgEl('line', { x1: x(i), x2: x(i), y1: y(k[2]), y2: y(k[3]), stroke: col }, svg);
-    svgEl('rect', { x: x(i) - cw * 0.32, y: y(Math.max(k[1], k[4])), width: Math.max(1, cw * 0.64), height: Math.max(1, Math.abs(y(k[1]) - y(k[4]))), fill: col }, svg);
-  });
-  const mark = (i, v, label, below) => {
-    const yy = y(v);
-    svgEl('path', { d: below ? `M${x(i)} ${yy + 4} l-5 9 h10 z` : `M${x(i)} ${yy - 4} l-5 -9 h10 z`, fill: cssVar('--text') }, svg);
-    svgText(svg, Math.min(X1 - 24, Math.max(X0 + 24, x(i))), below ? yy + 24 : yy - 16, label, 'middle', true);
-  };
+  const NA = ALL.length;
+  const idxAll = (ms) => { let i = 0; while (i < NA - 1 && ALL[i + 1][0] <= ms) i++; return i; };
+  t = { ...t, open_price: t.open_price ?? ALL[idxAll(t.ctime)][4], close_price: t.close_price ?? ALL[idxAll(t.utime)][4] };
+  const tfms = Math.min(...ALL.slice(1, 12).map((k, i) => k[0] - ALL[i][0]).filter((d) => d > 0));
+  const tfLab = (ms) => { const m = Math.round(ms / 60000); return m % 1440 === 0 ? `${m / 1440}d` : m >= 60 ? `${nf(m / 60, m % 60 ? 1 : 0)}h` : `${m}m`; };
+  const chv = (ms, off) => S.ch.p0 + (S.ch.p1 - S.ch.p0) * (ms - S.ch.t0) / (S.ch.t1 - S.ch.t0) + off;
   const longT = t.side !== 'short';
-  mark(iE, t.open_price, 'Einstieg', longT);
-  mark(iX, t.close_price, 'Ausstieg', !longT);
-  svgText(svg, X0, 214, timeStr(C[0][0]));
-  svgText(svg, X1, 214, `${data.tf}-Kerzen`, 'end');
-  const vl = svgEl('line', { y1: Y0, y2: Y1, class: 'cursor', visibility: 'hidden' }, svg);
+  const X0 = 6, X1 = 296, Y0 = 8, Y1 = H - 34, MAXC = 150, MINC = 12;
+  // Ansicht = Kerzen-Indizes [a, b] in ALL; Start = vom Server vorgeschlagener Ausschnitt (fibot: A bis Ausstieg), sonst alles
+  const home = data.view ? [idxAll(data.view[0]), idxAll(data.view[1])] : [0, NA - 1];
+  let a = home[0], b = home[1];
+  const setView = (na, nb) => {
+    let span = Math.max(MINC - 1, Math.min(NA - 1, nb - na));
+    na = Math.max(0, Math.min(NA - 1 - span, na));
+    a = Math.round(na); b = Math.round(na + span);
+    queue();
+  };
+  const cid = 'tc' + Math.random().toString(36).slice(2, 8);
+  let C = [], K = 1, T0 = 0, T1 = 1, vl = null;
+  const xs = (ms) => X0 + (ms - T0) / (T1 - T0) * (X1 - X0);
+  const draw = () => {
+    svg.innerHTML = '';
+    // Zu viele Kerzen fuer die Breite -> zu groesseren zusammenfassen (an festen Grenzen, damit nichts springt)
+    K = Math.max(1, Math.ceil((b - a + 1) / MAXC));
+    C = [];
+    for (let g = Math.floor(a / K) * K; g <= b; g += K) {
+      const grp = ALL.slice(Math.max(g, a), Math.min(g + K, b + 1));
+      if (grp.length) C.push([ALL[g][0], grp[0][1], Math.max(...grp.map((k) => k[2])), Math.min(...grp.map((k) => k[3])), grp[grp.length - 1][4]]);
+    }
+    T0 = C[0][0]; T1 = C[C.length - 1][0] + K * tfms;
+    const inV = (ms) => ms >= T0 && ms <= T1, overlap = (m0, m1) => m1 >= T0 && m0 <= T1;
+    const cl = (ms) => Math.max(T0, Math.min(T1, ms));
+    const tradeIn = overlap(t.ctime, t.utime);
+    const vals = C.flatMap((k) => [k[2], k[3]]);
+    if (tradeIn) vals.push(t.open_price, t.close_price);
+    if (S) {
+      if (tradeIn) vals.push(S.sl, S.tp, S.limit);
+      [S.a, S.b].forEach((pt) => { if (inV(pt.ts)) vals.push(pt.price); });
+      if (overlap(S.ch.t0, S.ch.t1)) [cl(S.ch.t0), cl(S.ch.t1)].forEach((ms) => vals.push(chv(ms, 0), chv(ms, S.ch.off)));
+    }
+    const lo0 = Math.min(...vals), hi0 = Math.max(...vals);
+    const pad = (hi0 - lo0) * 0.08 || hi0 * 0.01, lo = lo0 - pad, hi = hi0 + pad;
+    const y = (v) => Y0 + (1 - (v - lo) / (hi - lo)) * (Y1 - Y0);
+    const cw = K * tfms / (T1 - T0) * (X1 - X0), cx = (k) => xs(k[0]) + cw / 2;
+    const clip = svgEl('clipPath', { id: cid }, svgEl('defs', {}, svg));
+    svgEl('rect', { x: X0, y: Y0, width: X1 - X0, height: Y1 - Y0 }, clip);
+    const G = svgEl('g', { 'clip-path': `url(#${cid})` });
+    if (tradeIn) svgEl('rect', { x: xs(cl(Math.floor(t.ctime / tfms) * tfms)), y: Y0, width: Math.max(cw, xs(cl(Math.floor(t.utime / tfms) * tfms + tfms)) - xs(cl(Math.floor(t.ctime / tfms) * tfms))), height: Y1 - Y0, fill: cssVar('--accent'), 'fill-opacity': 0.08 }, svg);
+    const step = niceTicks(lo, hi, 4);
+    const dec = step.length > 1 ? Math.max(0, Math.min(6, -Math.floor(Math.log10(step[1] - step[0])))) : 4;
+    // fibot: Stop/Ziel stehen an der Preisachse -> Skalenwerte daneben weglassen
+    const tags = S && tradeIn ? [S.sl, S.tp].map(y) : [];
+    step.forEach((v) => { svgEl('line', { x1: X0, x2: X1, y1: y(v), y2: y(v), class: 'grid' }, svg); if (!tags.some((ty) => Math.abs(ty - y(v)) < 10)) svgText(svg, X1 + 4, y(v) + 3, nf(v, dec)); });
+    if (tradeIn) [t.open_price, t.close_price].forEach((v) => svgEl('line', { x1: X0, x2: X1, y1: y(v), y2: y(v), class: 'link' }, svg));
+    svg.appendChild(G);
+    if (S) {
+      const chCol = cssVar('--b4'), zCol = cssVar('--warn');
+      if (overlap(S.ch.t0, S.ch.t1)) {
+        // Kanal: Band + Ankerlinie (durch A) + Gegenlinie
+        const c0 = cl(S.ch.t0), c1 = cl(S.ch.t1);
+        svgEl('path', { d: `M${xs(c0)} ${y(chv(c0, 0))} L${xs(c1)} ${y(chv(c1, 0))} L${xs(c1)} ${y(chv(c1, S.ch.off))} L${xs(c0)} ${y(chv(c0, S.ch.off))} Z`, fill: chCol, 'fill-opacity': 0.07 }, G);
+        svgEl('line', { x1: xs(c0), y1: y(chv(c0, 0)), x2: xs(c1), y2: y(chv(c1, 0)), stroke: chCol, 'stroke-width': 1.6 }, G);
+        svgEl('line', { x1: xs(c0), y1: y(chv(c0, S.ch.off)), x2: xs(c1), y2: y(chv(c1, S.ch.off)), stroke: chCol, 'stroke-width': 1, 'stroke-dasharray': '4 3' }, G);
+      }
+      // Fib-Zone vom Impuls-Ende B bis zur Fuell-Kerze
+      const zx0 = xs(S.b.ts), zx1 = xs(S.fill_ts + tfms);
+      svgEl('rect', { x: zx0, y: y(Math.max(S.fib.p_lo, S.fib.p_hi)), width: Math.max(1, zx1 - zx0), height: Math.abs(y(S.fib.p_lo) - y(S.fib.p_hi)),
+        fill: zCol, 'fill-opacity': 0.16, stroke: zCol, 'stroke-opacity': 0.5, 'stroke-width': 0.6 }, G);
+      // Impuls A -> B
+      svgEl('line', { x1: xs(S.a.ts + tfms / 2), y1: y(S.a.price), x2: xs(S.b.ts + tfms / 2), y2: y(S.b.price), stroke: zCol, 'stroke-width': 1, 'stroke-dasharray': '2 2' }, G);
+      // Stop und Ziel ab der Fuell-Kerze
+      if (tradeIn) {
+        const fx = Math.max(X0, xs(S.fill_ts));
+        [[S.sl, '--down', 'Stop'], [S.tp, '--up', 'Ziel']].forEach(([v, c, lab]) => {
+          svgEl('line', { x1: fx, x2: X1, y1: y(v), y2: y(v), stroke: cssVar(c), 'stroke-width': 1, 'stroke-dasharray': '5 3' }, G);
+          const tx = svgText(svg, X1 + 4, y(v) + 3, lab, 'start', true); tx.setAttribute('style', `fill:${cssVar(c)}`);
+        });
+      }
+    }
+    C.forEach((k) => {
+      const col = cssVar(k[4] >= k[1] ? '--up' : '--down');
+      svgEl('line', { x1: cx(k), x2: cx(k), y1: y(k[2]), y2: y(k[3]), stroke: col }, G);
+      svgEl('rect', { x: cx(k) - cw * 0.32, y: y(Math.max(k[1], k[4])), width: Math.max(0.6, cw * 0.64), height: Math.max(1, Math.abs(y(k[1]) - y(k[4]))), fill: col }, G);
+    });
+    if (S) {
+      // Punkte A und B: Hoch -> Beschriftung darueber, Tief -> darunter
+      const zCol = cssVar('--warn'), longS = S.side === 'long';
+      [[S.a, 'A', !longS], [S.b, 'B', longS]].forEach(([pt, lab, above]) => {
+        if (!inV(pt.ts)) return;
+        const px = xs(pt.ts + tfms / 2);
+        svgEl('circle', { cx: px, cy: y(pt.price), r: 3.2, fill: zCol, stroke: cssVar('--card'), 'stroke-width': 1 }, svg);
+        const tx = svgText(svg, px, y(pt.price) + (above ? -7 : 14), lab, 'middle', true); tx.setAttribute('style', `fill:${zCol}`);
+      });
+    }
+    const placed = [];
+    const mark = (ms, v, label, below) => {
+      if (!inV(ms)) return;
+      const mx = xs(Math.floor(ms / tfms) * tfms + tfms / 2), yy = y(v), lx = Math.min(X1 - 24, Math.max(X0 + 24, mx));
+      svgEl('path', { d: below ? `M${mx} ${yy + 4} l-5 9 h10 z` : `M${mx} ${yy - 4} l-5 -9 h10 z`, fill: cssVar('--text') }, svg);
+      let ly = below ? yy + 24 : yy - 16;
+      // Ein- und Ausstieg dicht beieinander (kurzer Trade): zweite Beschriftung weiter weg schieben
+      while (placed.some(([px, py]) => Math.abs(px - lx) < 50 && Math.abs(py - ly) < 12)) ly += below ? 12 : -12;
+      placed.push([lx, ly]);
+      svgText(svg, lx, ly, label, 'middle', true);
+    };
+    mark(t.ctime, t.open_price, 'Einstieg', longT);
+    mark(t.utime, t.close_price, 'Ausstieg', !longT);
+    svgText(svg, X0, Y1 + 18, timeStr(T0));
+    svgText(svg, X1, Y1 + 18, `${tfLab(K * tfms)}-Kerzen`, 'end');
+    vl = svgEl('line', { y1: Y0, y2: Y1, class: 'cursor', visibility: 'hidden' }, svg);
+  };
+  let raf = 0;
+  const queue = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
   const mins = (t.utime - t.ctime) / 60000, move = (t.close_price / t.open_price - 1) * 100 * (longT ? 1 : -1);
   const durTxt = mins < 60 ? `${Math.round(mins)} min` : mins < 2880 ? `${nf(mins / 60, 1)} h` : `${nf(mins / 1440, 1)} Tage`;
   const rest = () => say(`<span>${esc(t.bot || '')} · ${esc(coin(t.symbol))} ${esc(t.side || '')} · ${price(t.open_price)} → ${price(t.close_price)} (<span class="${cls(move)}">${signed(move, 2)} %</span>)</span>
     <span>Ergebnis <b class="${cls(t.net)}">${signed(t.net)} USDT</b> · Gebühren ${signed(t.fees)} · Funding ${signed(t.funding)} · ${durTxt}</span>`);
   rest();
-  scrubX(svg, N, X0 + cw / 2, X1 - cw / 2, (i) => {
-    const k = C[i];
-    vl.setAttribute('x1', x(i)); vl.setAttribute('x2', x(i)); vl.setAttribute('visibility', 'visible');
-    say(`<span>${timeStr(k[0])} · ${data.tf}-Kerze</span><span class="mono">E ${price(k[1])} · H ${price(k[2])} · T ${price(k[3])} · S <b class="${cls(k[4] - k[1])}">${price(k[4])}</b></span>`);
-  }, () => { vl.setAttribute('visibility', 'hidden'); rest(); });
+  draw();
+
+  // ---- Bedienung: ein Finger/Maus ohne Taste = Kerze ablesen; zwei Finger = zoomen + schieben; Maus ziehen = schieben; Rad = zoomen
+  const svgX = (ev) => { const r = svg.getBoundingClientRect(); return (ev.clientX - r.left) / r.width * 360; };
+  const frac = (px) => Math.max(0, Math.min(1, (px - X0) / (X1 - X0)));
+  const pick = (px) => {
+    const i = Math.max(0, Math.min(C.length - 1, Math.floor(frac(px) * C.length)));
+    const k = C[i], mx = xs(k[0]) + K * tfms / (T1 - T0) * (X1 - X0) / 2;
+    vl.setAttribute('x1', mx); vl.setAttribute('x2', mx); vl.setAttribute('visibility', 'visible');
+    say(`<span>${timeStr(k[0])} · ${tfLab(K * tfms)}-Kerze</span><span class="mono">E ${price(k[1])} · H ${price(k[2])} · T ${price(k[3])} · S <b class="${cls(k[4] - k[1])}">${price(k[4])}</b></span>`);
+  };
+  const unpick = () => { if (vl) vl.setAttribute('visibility', 'hidden'); rest(); };
+  const zoomAt = (f, px) => {   // f < 1 = rein; die Kerze unter px bleibt an ihrer Stelle
+    const span = b - a, at = a + frac(px) * span, ns = Math.max(MINC - 1, Math.min(NA - 1, span * f));
+    setView(at - frac(px) * ns, at - frac(px) * ns + ns);
+  };
+  const P = new Map();
+  let g0 = null, drag = null;
+  const twoState = () => { const [p, q] = [...P.values()]; return { d: Math.max(10, Math.abs(p.x - q.x)), m: (p.x + q.x) / 2 }; };
+  svg.addEventListener('pointerdown', (e) => {
+    P.set(e.pointerId, { x: svgX(e) });
+    try { svg.setPointerCapture(e.pointerId); } catch (_) { /* Zeiger schon weg */ }
+    if (P.size === 2) { unpick(); const s0 = twoState(); g0 = { ...s0, a, b, at: a + frac(s0.m) * (b - a) }; scrubbing = true; }
+    else if (P.size === 1 && e.pointerType === 'mouse') { drag = { x: svgX(e), a, b }; svg.style.cursor = 'grabbing'; }
+    else if (P.size === 1) { scrubbing = true; pick(svgX(e)); }
+  });
+  svg.addEventListener('pointermove', (e) => {
+    if (P.has(e.pointerId)) P.get(e.pointerId).x = svgX(e);
+    if (P.size >= 2 && g0) {
+      const s1 = twoState(), ns = Math.max(MINC - 1, Math.min(NA - 1, (g0.b - g0.a) * g0.d / s1.d));
+      const na = g0.at - frac(s1.m) * ns;
+      setView(na, na + ns);
+    } else if (drag) {
+      const dx = (svgX(e) - drag.x) / (X1 - X0) * (drag.b - drag.a);
+      setView(drag.a - dx, drag.b - dx);
+    } else if (P.size === 1 || e.pointerType === 'mouse') pick(svgX(e));
+  });
+  const up = (e) => {
+    P.delete(e.pointerId);
+    if (P.size < 2) g0 = null;
+    if (!P.size) { drag = null; scrubbing = false; svg.style.cursor = ''; unpick(); }
+  };
+  svg.addEventListener('pointerup', up);
+  svg.addEventListener('pointercancel', up);
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !drag) unpick(); });
+  // iPhone: zwei Finger auf dem Chart sollen nicht die ganze Seite zoomen/scrollen
+  svg.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  svg.addEventListener('gesturestart', (e) => e.preventDefault());
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) {
+      const d = (e.shiftKey ? e.deltaY : e.deltaX) / 300 * (b - a);
+      setView(a + d, b + d);
+    } else zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, svgX(e));
+  }, { passive: false });
+  box.querySelectorAll('[data-z]').forEach((btn) => btn.addEventListener('click', () => {
+    const z = btn.dataset.z, span = b - a;
+    if (z === 'in') zoomAt(1 / 1.6, (X0 + X1) / 2);
+    else if (z === 'out') zoomAt(1.6, (X0 + X1) / 2);
+    else if (z === 'left') setView(a - span * 0.4, b - span * 0.4);
+    else if (z === 'right') setView(a + span * 0.4, b + span * 0.4);
+    else if (z === 'trade') setView(home[0], home[1]);
+    else setView(0, NA - 1);
+  }));
+  if (S) box.insertAdjacentHTML('beforeend', setupText(t, S, data));
+  else if (note) box.insertAdjacentHTML('beforeend', `<div class="lbl">Randbedingungen nicht verfügbar: ${esc(note)}</div>`);
+}
+// Warum der fibot-Trade kam: Kanal, Impuls A->B, Zone, Limit, Stop, Ziel in Worten
+function setupText(t, S, data) {
+  const longS = S.side === 'long', pct = (v) => nf(v * 100, 1).replace(/,0$/, '');
+  const sw = (c) => `<i style="display:inline-block;width:10px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px;background:${cssVar(c)}"></i>`;
+  const ziel = S.tp_mode === 'b' ? `B (${price(S.tp)})` : `gegenüberliegende Kanallinie (${price(S.tp)})`;
+  return `<div class="setup" style="display:flex;flex-direction:column;gap:5px;font-size:13px;line-height:1.35">
+    <div class="lbl">Warum der Trade kam · fibots Rechnung für die Einstiegskerze (${esc(data.strategy_tf || data.tf)}-Strategie)</div>
+    <div>${sw('--b4')}<b>Kanal</b>: ${longS ? 'Linie durch die Tiefs' : 'Linie durch die Hochs'} ab ${timeStr(S.ch.t0)}, gestrichelt die parallele Gegenlinie.</div>
+    <div>${sw('--warn')}<b>A</b> = letzte Berührung der Kanallinie (${price(S.a.price)}, ${timeStr(S.a.ts)}), <b>B</b> = ${longS ? 'höchstes Hoch' : 'tiefstes Tief'} danach (${price(S.b.price)}, ${timeStr(S.b.ts)}).</div>
+    <div>${sw('--warn')}<b>Zone</b> (gelb) = ${pct(S.fib.lo)}–${pct(S.fib.hi)} % Rücklauf von B Richtung A.</div>
+    <div>${sw('--accent')}<b>Einstieg</b> = Limit, wo die Kanallinie die Zone schneidet: ${price(S.limit)}${S.diff_pct > 0.05 ? ` (gefüllt ${price(t.open_price)})` : ''}.</div>
+    <div>${sw('--down')}<b>Stop</b> ${price(S.sl)} = ${pct(S.fib.sl)} %-Marke plus Puffer · ${sw('--up')}<b>Ziel</b> = ${ziel} · Chance/Risiko ${nf(S.rr, 1)}</div>
+  </div>`;
 }
 
 // ------------------------------------------------------------------ L: Live gegen Backtest (Ergebnis der Bot-eigenen Checks)

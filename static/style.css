@@ -316,6 +316,8 @@ details.ampel .det a { color: var(--accent); }
 .pill.warn { color: var(--warn); background: var(--warn-bg); }
 .pill.info { color: var(--accent); background: var(--accent-bg); }
 .pill.paper { color: var(--b4); background: #241A33; }
+.pill.twin { color: var(--b6); background: #12302D; margin-left: 6px; }
+.note.twin { border-left: 3px solid var(--b6); }
 .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .h2row > div:first-child { display: flex; flex-direction: column; gap: 2px; }
 .h2row b { font-size: 17px; font-weight: 600; }

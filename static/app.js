@@ -562,8 +562,12 @@ function posCard() {
     <div class="lbl">${near ? `Am nächsten am Stop: <b>${esc(coin(near.symbol))}</b> (${esc(near.bot)}) ${nf(slDist(near), 1)} %` : ''}${nosl ? `${near ? ' · ' : ''}<span class="down">${nosl} ohne SL</span>` : ''}</div></a>`;
 }
 
+// Kontroll-Zwilling: Papierkonto eines Echtgeld-Bots, das parallel weiterläuft (settings.json echtgeld.zwilling)
+const twinPill = (b) => b.zwilling_von ? '<span class="pill twin">Zwilling</span>' : '';
+const twinOf = (name) => (state.bots || []).find((x) => x.zwilling_von === name);
 function botRow(b) {
-  const status = b.paper ? `Papierkonto · ${b.running ? 'läuft' : 'steht'} · ${ago(b.last_activity)}`
+  const status = b.zwilling_von ? `Papier-Zwilling von ${esc(b.zwilling_von)} · ${b.running ? 'läuft' : 'steht'} · ${ago(b.last_activity)}`
+    : b.paper ? `Papierkonto · ${b.running ? 'läuft' : 'steht'} · ${ago(b.last_activity)}`
     : !b.has_key ? 'kein API-Schlüssel gefunden' : (b.modus === 'echtgeld' ? 'Echtgeld · ' : '')
       + (b.running ? `läuft · ${ago(b.last_activity)}` : `steht · letzter Lauf ${ago(b.last_activity)}`);
   // Rechts: realisiert heute + offen jetzt = zusammen (wie die grosse Karte oben), links Kontostand und Positionen
@@ -572,7 +576,7 @@ function botRow(b) {
   const npos = b.paper ? (b.paper.positions || b.paper.open || []).length : b.positions.length;
   return `<a class="bot${b.paper ? ' paper' : ''}" href="#/bot/${encodeURIComponent(b.name)}" style="--bc:${botColor(b.name)}">
     <span class="dot ${b.running ? 'on' : 'off'}" aria-hidden="true"></span>
-    <div class="t"><b>${esc(b.name)}${botAlarm(b.name)}<span data-act="${esc(b.name)}"></span></b><span>${status}</span>
+    <div class="t"><b>${esc(b.name)}${twinPill(b)}${botAlarm(b.name)}<span data-act="${esc(b.name)}"></span></b><span>${status}</span>
       ${has ? `<span>${nf(b.equity)} USDT · ${npos} Pos.</span>` : ''}</div>
     <span class="spark" data-spark="${esc(b.name)}"></span>
     <div class="r pnl3">${val('realisiert', real, 'r')}${val('offen', open, 'o')}${val('zus.', real + open, 'z')}</div>${icon.chev}</a>`;
@@ -639,8 +643,10 @@ function viewPaper(b) {
   return `${header(esc(b.name), `<span class="dot ${b.running ? 'on' : 'off'}" style="display:inline-block;width:8px;height:8px;margin-right:6px"></span>Papierkonto · ${b.running ? 'läuft' : 'steht'} · ${ago(b.last_activity)}`, true)}
   <div class="chips" id="barochip"></div>
   ${b.error ? `<div class="note">${b.error.startsWith('noch kein') ? '' : 'Papierkonto nicht lesbar: '}${esc(b.error)}</div>` : ''}
+  ${b.zwilling_von ? `<div class="note twin"><b>Kontroll-Zwilling von <a href="#/bot/${encodeURIComponent(b.zwilling_von)}">${esc(b.zwilling_von)}</a></b>: ${esc(b.zwilling_von)} handelt mit Echtgeld, dieses Papierkonto läuft mit denselben Einstellungen daneben weiter (ohne Telegram). Weichen die Trades ab, stimmt etwas mit der echten Ausführung nicht.
+    Abschalten in <span class="mono">${esc(b.zwilling_von)}/settings.json</span>: <span class="mono">"echtgeld": {"aktiv": true, "zwilling": false}</span>.</div>` : ''}
   <div class="note">${p.live ? 'Echtgeld-Modus' : 'Papierhandel mit echten Bitget-Kursen – kein echtes Geld, zählt nicht zum Gesamtkapital.'}
-    ${['1mbot', 'kbot'].includes(b.name) ? `Der ${esc(b.name)} handelt nur auf Papier (keine Order-Funktionen).` : `Umschalten in <span class="mono">${esc(b.name)}/settings.json</span>: <span class="mono">"echtgeld": {"aktiv": true}</span> – das Cockpit zeigt dann das Bitget-Konto.`}
+    ${b.zwilling_von ? '' : ['1mbot', 'kbot'].includes(b.name) ? `Der ${esc(b.name)} handelt nur auf Papier (keine Order-Funktionen).` : `Umschalten in <span class="mono">${esc(b.name)}/settings.json</span>: <span class="mono">"echtgeld": {"aktiv": true}</span> – das Cockpit zeigt dann das Bitget-Konto.`}
     ${(p.wartend || []).length ? `<br>Wartet auf Einstieg (T+30 min): <b>${p.wartend.map(esc).join(', ')}</b>` : ''}
     ${p.vergleich ? `<br>Angezeigt: Market-Konto (Taker). Vergleich ${esc(p.vergleich.name)}: <b>${nf(p.vergleich.equity)} USDT</b> · ${p.vergleich.trades} Trades · ${p.vergleich.verpasst} Einstiege nicht gefüllt` : ''}</div>
   <div class="card">
@@ -696,7 +702,8 @@ function viewBot(name) {
   return `${header(esc(b.name), `<span class="dot ${b.running ? 'on' : 'off'}" style="display:inline-block;width:8px;height:8px;margin-right:6px"></span>${status}`, true)}
   <div class="chips" id="botchips">${b.git ? `<span class="chip mono">${esc(b.git.hash)}</span>` : ''}</div>
   ${b.error ? `<div class="note">Bitget-Abfrage fehlgeschlagen: ${esc(b.error)}</div>` : ''}
-  ${b.modus === 'echtgeld' ? `<div class="note">Echtgeld-Modus – echte Orders auf Bitget. Papierhandel: in <span class="mono">${esc(b.name)}/settings.json</span> <span class="mono">"echtgeld": {"aktiv": false}</span> setzen.</div>` : ''}
+  ${b.modus === 'echtgeld' ? `<div class="note">Echtgeld-Modus – echte Orders auf Bitget. Papierhandel: in <span class="mono">${esc(b.name)}/settings.json</span> <span class="mono">"echtgeld": {"aktiv": false}</span> setzen.
+    ${twinOf(b.name) ? `<br>Kontroll-Zwilling läuft auf Papier daneben: <a href="#/bot/${encodeURIComponent(twinOf(b.name).name)}"><b>${esc(twinOf(b.name).name)}</b></a> · ${nf(twinOf(b.name).equity)} USDT.` : `<br>Kontroll-Zwilling auf Papier: <span class="mono">"zwilling": true</span> im selben Block.`}</div>` : ''}
   ${b.shared_with.length ? `<div class="note">Gemeinsames Konto mit ${esc(b.shared_with.join(', '))} – Zahlen gelten für beide.</div>` : ''}
   <div class="card">
     <div style="display:flex;flex-direction:column;gap:2px"><span class="lbl">Kontostand (inkl. offener Positionen)</span><span class="mid" data-k="b:${esc(b.name)}:eq">${nf(b.equity)} USDT</span></div>
@@ -1060,7 +1067,7 @@ function viewSystem() {
     <p class="lbl" style="margin:10px 0 4px;line-height:1.45">Automatisch erkannt: jeder Bot-Ordner auf dem Server mit <span class="mono">secret.json</span>, dazu Papierkonten.
       Ausgeblendete Bots zählen nirgends mit – nicht im Gesamtkapital, nicht bei Positionen und Alarmen, nicht in der Auswertung.
       Neu gefundene Bots starten ausgeblendet. An den Bots selbst ändert sich nichts.</p>
-    ${det.map((d) => `<label class="tg"><span class="tgl"><span class="tgn"><b>${esc(d.name)}</b>${d.new ? '<span class="pill info">neu erkannt</span>' : ''}${d.paper ? '<span class="pill paper">Papier</span>' : ''}</span>
+    ${det.map((d) => `<label class="tg"><span class="tgl"><span class="tgn"><b>${esc(d.name)}</b>${d.new && !d.zwilling_von ? '<span class="pill info">neu erkannt</span>' : ''}${d.zwilling_von ? `<span class="pill twin">Zwilling von ${esc(d.zwilling_von)}</span>` : d.paper ? '<span class="pill paper">Papier</span>' : ''}</span>
       <small>${!d.paper && !d.has_key ? 'kein API-Schlüssel · ' : ''}${d.running ? 'läuft' : 'steht'} · ${d.last_activity ? `letzter Lauf ${ago(d.last_activity)}` : 'kein Log gefunden'}${d.equity != null ? ` · ${nf(d.equity)} USDT` : ''}</small></span>
       <input type="checkbox" class="sw" data-vis="${esc(d.name)}"${d.shown ? ' checked' : ''} aria-label="${esc(d.name)} anzeigen"></label>`).join('')}
     <label class="tg"><span class="tgl"><span>Kritische Alarme ausgeblendeter Bots trotzdem melden</span>
@@ -1480,8 +1487,15 @@ async function render() {
       const box = document.getElementById('tradechart');
       const t = await api(`/api/trade?pid=${encodeURIComponent(r.arg)}`);
       try {
-        const cd = await api(`/api/candles?symbol=${encodeURIComponent(t.symbol)}&from=${t.ctime}&to=${t.utime}`);
-        if (box) drawTradeChart(box, t, cd);
+        // fibot: Kanal, A/B, Zone, Stop und Ziel nachgerechnet (beim ersten Oeffnen einige Sekunden, danach gespeichert)
+        let cd = null, note = null;
+        if (t.bot === 'fibot') {
+          if (box && !box.querySelector('svg')) box.innerHTML = '<div class="empty">lädt Kerzen und rechnet Kanal, A und B nach …</div>';
+          try { const s = await api(`/api/setup?pid=${encodeURIComponent(r.arg)}`); if (s && s.setup) cd = s; else note = s && s.error; }
+          catch (e) { note = e.message; }
+        }
+        if (!cd) cd = await api(`/api/candles?symbol=${encodeURIComponent(t.symbol)}&from=${t.ctime}&to=${t.utime}`);
+        if (box) drawTradeChart(box, t, cd, note);
       } catch (e) { if (box) box.innerHTML = `<div class="empty">Kerzen konnten nicht geladen werden (${esc(e.message)}).</div>`; }
     } else if (r.name === 'zonen') {
       const el = document.getElementById('zonen'); const z = await api('/api/zones');
