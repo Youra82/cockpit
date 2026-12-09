@@ -132,7 +132,7 @@ Rot: Einstiege fehlen live oder gibt es nur live. Gelb: Ausstieg weicht ab oder 
 
 ## Notaus
 
-Unter **System → Notaus** gibt es einen einzigen Knopf, der alle Bots mit echtem Geld anhält und glattstellt. Es ist die einzige Stelle, an der das Cockpit etwas verändert.
+Unter **System → Notaus** gibt es einen einzigen Knopf, der alle Bots mit echtem Geld anhält und glattstellt. Neben den Bot-Einstellungen (nächster Abschnitt) ist es die einzige Stelle, an der das Cockpit etwas verändert.
 
 1. **Anhalten:** In der Crontab des Servers wird jede Zeile, die einen Echtgeld-Bot-Ordner startet, mit `#COCKPIT-NOTAUS ` auskommentiert. Am Bot selbst ändert sich nichts.
 2. **Abwarten:** Läuft gerade ein Masterrunner eines dieser Bots, wartet das Notaus bis zu 2 Minuten, bis er fertig ist.
@@ -148,6 +148,23 @@ Unter **System → Notaus** gibt es einen einzigen Knopf, der alle Bots mit echt
 - **Nicht anhaltbar:** Bots, die als systemd-Dienst laufen (evobot, titanbot, kapbot), hält das Notaus nicht an. Stehen sie auf Echtgeld, wird ihr Konto trotzdem geleert, die Vorschau sagt das vorher.
 - **Absicherung:** Login **und** eine eigene 6-stellige Notaus-PIN (`data/notaus_pin`, legt `install.sh`/`update.sh` bzw. der Server beim ersten Start zufällig an), dazu ein Bestätigungs-Schalter und eine Rückfrage. Nach 5 falschen PINs ist 15 Minuten gesperrt. PIN anzeigen: `cat ~/cockpit/data/notaus_pin`, ändern: `echo 482913 > ~/cockpit/data/notaus_pin`.
 - **Protokoll:** Jeder Schritt steht in der App (System → Notaus), in der Zeitleiste und kommt als Mitteilung „Notaus“ (kritisch, auch in der Nachtruhe). Solange das Notaus aktiv ist, zeigt die Übersicht einen roten Balken, und für die angehaltenen Bots gibt es keinen Alarm „Bot läuft nicht“.
+
+## Bot-Einstellungen
+
+Auf der Seite jedes Bots gibt es den Abschnitt **Einstellungen** (auf der Seite eines Zwillings: die Einstellungen des Echtgeld-Bots). Dort lassen sich die wichtigsten Felder seiner `settings.json` ändern. Angeboten wird ein Feld nur bei Bots, die es wirklich auswerten:
+
+| Feld | Eintrag in `settings.json` | Bots |
+|---|---|---|
+| Echtgeld (aus = Papier) | `echtgeld.aktiv` | fibot, jaegerbot, zockerbot, evobot, titanbot, hybridbot (Bots mit echtem Papiermodus) |
+| Papier-Zwilling | `echtgeld.zwilling` | mbot, stbot, zerobot, dnabot, ltbbot, fibot, jaegerbot, zockerbot, titanbot |
+| Max. offene Positionen | mbot/jaegerbot `live_trading_settings.max_open_positions`, zockerbot `max_positionen`, ltbbot `live_trading_settings.max_concurrent_positions` (leer = keine Grenze) | wirkt ab dem nächsten Takt |
+| | stbot/zerobot/fibot `live_trading_settings.max_open_positions` | nur Teamgröße der nächsten Auto-Optimierung |
+| Auto-Optimierer | `optimization_settings.enabled` | mbot, stbot, zerobot, ltbbot, fibot |
+
+- **Absicherung:** Login **und** Notaus-PIN bei jeder Änderung (die PIN bleibt 5 Minuten im Speicher der geöffneten Seite, gespeichert wird sie nicht). Echtgeld nur, wenn der Bot einen API-Schlüssel hat, und nur nach Rückfrage. Werte werden geprüft (Positionen 1–50).
+- **Schreiben:** atomar (Hilfsdatei + Umbenennen). Format, Einrückung und Reihenfolge bleiben, es ändert sich nur die eine Zeile. Der Bot liest den Wert bei seinem nächsten Lauf.
+- **Nach Updates:** Manches `update.sh` setzt `settings.json` aus dem Repo zurück. Das Cockpit merkt sich jede Änderung in `data/einstellungen.json` und prüft bei jeder Abfrage (jede Minute): Steht im Bot wieder der Repo-Wert oder ist der Git-Stand neu, trägt es den eigenen Wert wieder ein und meldet „Nach Update wiederhergestellt“. Hat jemand den Wert von Hand auf etwas anderes gesetzt, gilt die Handänderung und das Cockpit vergisst seinen Wert.
+- **Protokoll:** jede Änderung in der Zeitleiste und als Mitteilung „Bot-Einstellung geändert“.
 
 ## Aktualisieren
 

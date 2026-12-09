@@ -34,6 +34,7 @@ CATEGORIES = {
     'daily': 'Tagesabschluss',
     'monthly': 'Monatsrückblick',
     'notaus': 'Notaus ausgelöst / fertig',
+    'einstellung': 'Bot-Einstellung geändert',
 }
 DEFAULT_ON = {k: k != 'error' for k in CATEGORIES}
 # In der Nachtruhe kommen nur diese (kritischen) Arten durch

@@ -34,6 +34,7 @@ import renko
 
 import activity
 import barometer
+import einstellungen
 import notaus
 import push
 import zonen
@@ -1208,6 +1209,7 @@ class Poller(threading.Thread):
         self.seen_alerts, self.reported_alerts = set(), None
         self.polls = 0      # abgeschlossene Abfragerunden; 0 = gerade gestartet, Kontostaende/Papierkonten noch leer
         self.paused_bots = lambda: set()   # vom Notaus angehaltene Bots -> kein Alarm "Bot läuft nicht"
+        self.einstellungen = None          # Cockpit-Einstellungen nach update.sh wieder eintragen (einstellungen.py)
         self.renko, self.renko_rows, self.renko_pub = {}, {}, None   # Renko-Ausstieg (zerobot) je (Bot, Coin)
 
     def is_hidden(self, name):
@@ -1386,6 +1388,15 @@ class Poller(threading.Thread):
                                  f'Netto {de(sum(by.values()))} USDT · {len(rows)} Trades · bester Bot {best} {de(by[best])}',
                                  '#/auswertung')
 
+    def einstellung_gemeldet(self, bot, text, titel='Einstellung'):
+        """Änderung einer Bot-Einstellung: Zeitleiste + Mitteilung."""
+        self.store.add_event(bot, 'einstellung', titel, text)
+        if self.pusher:
+            try:
+                self.pusher.send('einstellung', f'{bot}: {titel}', text, '#/system')
+            except Exception:
+                log.exception('Mitteilung Einstellung fehlgeschlagen')
+
     def poll_once(self):
         if time.time() - self.scan_ts > 600:   # neu installierte Bots finden
             try:
@@ -1393,6 +1404,11 @@ class Poller(threading.Thread):
             except Exception:
                 log.exception('Bot-Suche fehlgeschlagen')
             self.scan_ts = time.time()
+        if self.einstellungen:                   # von update.sh zurückgesetzte Cockpit-Einstellungen wieder eintragen
+            try:
+                self.einstellungen.pruefe(self.all_bots, self.einstellung_gemeldet)
+            except Exception:
+                log.exception('Einstellungen prüfen fehlgeschlagen')
         for b in self.all_bots:                  # Schalter Papier/Echtgeld bei jeder Abfrage neu lesen
             apply_mode(b)
         seen = set()
@@ -1687,6 +1703,8 @@ class Poller(threading.Thread):
 class App:
     def __init__(self, cfg, store, poller):
         self.cfg, self.store, self.poller = cfg, store, poller
+        self.einst = einstellungen.Einstellungen(DATA)
+        poller.einstellungen = self.einst
         key_path = os.path.join(DATA, 'session_key')
         if not os.path.isfile(key_path):
             with open(key_path, 'w') as f:
@@ -2474,6 +2492,15 @@ class App:
         finally:
             self.zones_busy.release()
 
+    def einstellungen_liste(self):
+        """Bot-Einstellungen fürs Cockpit (System-Seite) + ob eine PIN eingerichtet/gesperrt ist."""
+        na = self.notaus
+        gesperrt = max(0, int((getattr(na, 'locked_until', 0) - time.time()) / 60) + 1)             if getattr(na, 'locked_until', 0) > time.time() else 0
+        return {'bots': self.einst.liste([b for b in self.poller.all_bots if not self.poller.is_hidden(b['name'])]
+                                         + [b for b in self.poller.all_bots if self.poller.is_hidden(b['name'])]),
+                'versteckt': [b['name'] for b in self.poller.all_bots if self.poller.is_hidden(b['name'])],
+                'pin_set': len(na.pin()) >= 4, 'locked_min': gesperrt}
+
     def summary_text(self):
         """Kurzfassung zum Vorlesen (Siri-Kurzbefehl)."""
         st = self.poller.snapshot()
@@ -2616,6 +2643,8 @@ def make_handler(app):
                 return self.send_json(app.zones())
             if url.path == '/api/state':
                 return self.send_json({**app.poller.snapshot(), 'notaus': bool(app.notaus.st.get('active'))})
+            if url.path == '/api/einstellungen':
+                return self.send_json(app.einstellungen_liste())
             if url.path == '/api/notaus':
                 return self.send_json(app.notaus.preview(
                     lambda fp: (app.poller.accounts.get(fp) or {}).get('data')))
@@ -2741,6 +2770,8 @@ def make_handler(app):
                 return self.post_seen()
             if path in ('/api/notaus/start', '/api/notaus/resume'):
                 return self.post_notaus(path)
+            if path == '/api/einstellung':
+                return self.post_einstellung()
             if path.startswith('/api/push/'):
                 return self.post_push(path)
             if path != '/api/login':
@@ -2808,6 +2839,41 @@ def make_handler(app):
                 return self.send_json({'ok': True, 'lines': app.notaus.resume()})
             except Exception as e:
                 return self.send_json({'error': f'{type(e).__name__}: {str(e)[:160]}'}, 500)
+
+        def post_einstellung(self):
+            """Eine Bot-Einstellung ändern (settings.json) -- nur mit Login UND Notaus-PIN."""
+            if not self.authed():
+                return self.send_json({'error': 'login'}, 401)
+            try:
+                body = self.read_json()
+                name, feld, pin = str(body['bot']), str(body['feld']), str(body.get('pin', ''))
+                wert = body['wert']
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.send_json({'error': 'ungültig'}, 400)
+            b = next((x for x in app.poller.all_bots if x['name'] == name and not x.get('twin_of')), None)
+            if not b or feld not in einstellungen.FELDER:
+                return self.send_json({'error': 'unbekannter Bot oder Feld'}, 404)
+            ok, err = app.notaus.check_pin(pin)
+            if not ok:
+                return self.send_json({'error': err}, 403)
+            try:
+                alt, neu = app.einst.setze(b, feld, wert)
+            except ValueError as e:
+                return self.send_json({'error': str(e)}, 400)
+            except OSError as e:
+                return self.send_json({'error': f'Schreiben fehlgeschlagen: {str(e)[:120]}'}, 500)
+            if alt != neu:
+                lab = einstellungen.LABEL[feld]
+                app.poller.einstellung_gemeldet(
+                    name, f'{lab}: {einstellungen._zeige(alt)} → {einstellungen._zeige(neu)} (im Cockpit geändert)')
+                for x in app.poller.all_bots:      # Papier/Echtgeld/Zwilling sofort im Cockpit umschalten
+                    if x['path'] == b['path']:
+                        apply_mode(x)
+                try:
+                    app.poller.build_state(pushes=False)
+                except Exception:
+                    log.exception('Zustand nach Einstellung neu bauen fehlgeschlagen')
+            return self.send_json({'ok': True, **app.einstellungen_liste()})
 
         def post_seen(self):
             """Alarme als gesehen markieren / zurueckholen (nur Anzeige im Cockpit)."""

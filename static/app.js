@@ -644,9 +644,9 @@ function viewPaper(b) {
   <div class="chips" id="barochip"></div>
   ${b.error ? `<div class="note">${b.error.startsWith('noch kein') ? '' : 'Papierkonto nicht lesbar: '}${esc(b.error)}</div>` : ''}
   ${b.zwilling_von ? `<div class="note twin"><b>Kontroll-Zwilling von <a href="#/bot/${encodeURIComponent(b.zwilling_von)}">${esc(b.zwilling_von)}</a></b>: ${esc(b.zwilling_von)} handelt mit Echtgeld, dieses Papierkonto läuft mit denselben Einstellungen daneben weiter (ohne Telegram). Weichen die Trades ab, stimmt etwas mit der echten Ausführung nicht.
-    Abschalten in <span class="mono">${esc(b.zwilling_von)}/settings.json</span>: <span class="mono">"echtgeld": {"aktiv": true, "zwilling": false}</span>.</div>` : ''}
+    Abschalten unten unter <b>Einstellungen von ${esc(b.zwilling_von)}</b>.</div>` : ''}
   <div class="note">${p.live ? 'Echtgeld-Modus' : 'Papierhandel mit echten Bitget-Kursen – kein echtes Geld, zählt nicht zum Gesamtkapital.'}
-    ${b.zwilling_von ? '' : ['1mbot', 'kbot'].includes(b.name) ? `Der ${esc(b.name)} handelt nur auf Papier (keine Order-Funktionen).` : `Umschalten in <span class="mono">${esc(b.name)}/settings.json</span>: <span class="mono">"echtgeld": {"aktiv": true}</span> – das Cockpit zeigt dann das Bitget-Konto.`}
+    ${b.zwilling_von ? '' : ['1mbot', 'kbot'].includes(b.name) ? `Der ${esc(b.name)} handelt nur auf Papier (keine Order-Funktionen).` : 'Umschalten auf Echtgeld unten unter <b>Einstellungen</b> – das Cockpit zeigt dann das Bitget-Konto.'}
     ${(p.wartend || []).length ? `<br>Wartet auf Einstieg (T+30 min): <b>${p.wartend.map(esc).join(', ')}</b>` : ''}
     ${p.vergleich ? `<br>Angezeigt: Market-Konto (Taker). Vergleich ${esc(p.vergleich.name)}: <b>${nf(p.vergleich.equity)} USDT</b> · ${p.vergleich.trades} Trades · ${p.vergleich.verpasst} Einstiege nicht gefüllt` : ''}</div>
   <div class="card">
@@ -658,6 +658,7 @@ function viewPaper(b) {
     <div id="botchart">${SKEL}</div>
     <span class="lbl">Frei verfügbar: ${nf(b.available)} USDT</span>
   </div>
+  ${['1mbot', 'kbot'].includes(b.name) ? '' : einstFold(b.zwilling_von || b.name, Boolean(b.zwilling_von))}
   <h2>Kennzahlen <small>Zeitraum wie die Kurve · Papier</small></h2>
   <div class="card" id="botkpi">${SKEL}</div>
   <h2>Offene Positionen <small>${(p.positions || []).length} · Papier</small></h2>
@@ -702,8 +703,8 @@ function viewBot(name) {
   return `${header(esc(b.name), `<span class="dot ${b.running ? 'on' : 'off'}" style="display:inline-block;width:8px;height:8px;margin-right:6px"></span>${status}`, true)}
   <div class="chips" id="botchips">${b.git ? `<span class="chip mono">${esc(b.git.hash)}</span>` : ''}</div>
   ${b.error ? `<div class="note">Bitget-Abfrage fehlgeschlagen: ${esc(b.error)}</div>` : ''}
-  ${b.modus === 'echtgeld' ? `<div class="note">Echtgeld-Modus – echte Orders auf Bitget. Papierhandel: in <span class="mono">${esc(b.name)}/settings.json</span> <span class="mono">"echtgeld": {"aktiv": false}</span> setzen.
-    ${twinOf(b.name) ? `<br>Kontroll-Zwilling läuft auf Papier daneben: <a href="#/bot/${encodeURIComponent(twinOf(b.name).name)}"><b>${esc(twinOf(b.name).name)}</b></a> · ${nf(twinOf(b.name).equity)} USDT.` : `<br>Kontroll-Zwilling auf Papier: <span class="mono">"zwilling": true</span> im selben Block.`}</div>` : ''}
+  ${b.modus === 'echtgeld' ? `<div class="note">Echtgeld-Modus – echte Orders auf Bitget.
+    ${twinOf(b.name) ? `<br>Kontroll-Zwilling läuft auf Papier daneben: <a href="#/bot/${encodeURIComponent(twinOf(b.name).name)}"><b>${esc(twinOf(b.name).name)}</b></a> · ${nf(twinOf(b.name).equity)} USDT.` : ''}</div>` : ''}
   ${b.shared_with.length ? `<div class="note">Gemeinsames Konto mit ${esc(b.shared_with.join(', '))} – Zahlen gelten für beide.</div>` : ''}
   <div class="card">
     <div style="display:flex;flex-direction:column;gap:2px"><span class="lbl">Kontostand (inkl. offener Positionen)</span><span class="mid" data-k="b:${esc(b.name)}:eq">${nf(b.equity)} USDT</span></div>
@@ -714,6 +715,7 @@ function viewBot(name) {
     ${marginBar(b)}
     <span class="lbl">Frei verfügbar: ${nf(b.available)} USDT · in Positionen gebunden: ${nf(marginInfo(b).used)} USDT</span>
   </div>
+  ${einstFold(b.name)}
   <h2>Kennzahlen <small>Zeitraum wie die Kurve</small></h2>
   <div class="card" id="botkpi">${SKEL}</div>
   ${fold('teams', 'Teams', 'Strategien und Ergebnis je Team', '<div class="card tight" id="teamlist"></div>', true)}
@@ -1109,7 +1111,7 @@ function viewSystem() {
   <div class="lbl" style="text-align:center">Bitget wird alle ${state.poll_seconds} s abgefragt – nur lesend.</div>`;
 }
 
-// ------------------------------------------------------------------ Notaus (einzige schreibende Funktion)
+// ------------------------------------------------------------------ Notaus (schreibt: Crontab + Bitget-Orders)
 // Ein Knopf: Cron-Zeilen der Echtgeld-Bots auskommentieren, laufende Durchgaenge abwarten, je Konto Einstiegs-Orders
 // loeschen, Positionen per Market schliessen, Rest-Orders loeschen. Nur mit eigener PIN (data/notaus_pin).
 let notausTimer = null;
@@ -1196,6 +1198,108 @@ async function notausPanel(box, note) {
     try { await notausPost('/api/notaus/start', pin.value); pin.value = ''; ok.checked = false; await notausPanel(box); }
     catch (e) { err.textContent = e.message; upd(); }
   });
+}
+
+// ------------------------------------------------------------------ Bot-Einstellungen (settings.json der Bots)
+// Abschnitt auf der Bot-Seite; auf der Seite eines Zwillings die Einstellungen des Echtgeld-Bots. Bleibt versteckt,
+// wenn der Bot keine einstellbaren Felder hat.
+let einstListe = null;   // letzte Antwort von /api/einstellungen: Abschnitt beim Neuzeichnen ohne Springen zeigen
+function einstFold(name, fremd) {
+  const da = Boolean(einstListe && einstListe.some((x) => x.bot === name));
+  return `<div id="einstwrap"${da ? '' : ' hidden'}>${fold('einst', fremd ? `Einstellungen von ${esc(name)}` : 'Einstellungen', 'mit Notaus-PIN · wirkt ab dem nächsten Lauf',
+    `<div class="card tight" id="einstbox" data-bot="${esc(name)}">${SKEL}</div>`)}</div>`;
+}
+// Nur die wichtigsten Felder; jede Aenderung mit Notaus-PIN. Die PIN bleibt 5 min im Speicher dieser Seite (nicht
+// gespeichert), damit mehrere Schalter nacheinander gehen. Update.sh-Ruecksetzungen traegt der Server wieder ein.
+let einstPin = '', einstPinTs = 0, einstNote = { text: '', ts: 0 };
+const einstDirty = () => { const b = document.getElementById('einstbox');
+  return Boolean(b && (b.contains(document.activeElement) || b.querySelector('.einum.chg'))); };
+function einstPinNow() {
+  if (Date.now() - einstPinTs > 300000) einstPin = '';
+  return einstPin;
+}
+async function einstPost(body) {
+  const r = await fetch('/api/einstellung', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (r.status === 401) { showLogin(); throw new Error('login'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+async function einstPanel(box, d, note) {
+  if (!d) d = await api('/api/einstellungen');
+  einstListe = d.bots;
+  if (!box.isConnected) return;
+  const nur = box.dataset.bot;
+  const wrap = document.getElementById('einstwrap');
+  if (nur) d = { ...d, bots: d.bots.filter((x) => x.bot === nur) };
+  if (wrap) wrap.hidden = !d.bots.length;
+  if (!d.bots.length) return;
+  if (!note && Date.now() - einstNote.ts < 10000) note = einstNote.text;   // Bestaetigung uebersteht das Neuzeichnen
+  const hid = new Set(d.versteckt || []);
+  const feld = (b, f) => {
+    const key = esc(`${b.bot}|${f.id}`);
+    const sub = `${f.gesperrt ? `<span class="warn">${esc(f.gesperrt)}</span>` : esc(f.hinweis || '')}${f.gemerkt ? ' · im Cockpit gesetzt' : ''}`;
+    if (f.id === 'max_pos') {
+      return `<div class="tg"><span class="tgl"><span>${esc(f.label)}</span><small>${sub}</small></span>
+        <span class="einr"><input type="number" class="einum" data-ef="${key}" inputmode="numeric" min="${f.min}" max="${f.max}" step="1"
+          value="${f.wert == null ? '' : f.wert}" placeholder="${f.leer_ok ? 'keine' : ''}" aria-label="${esc(b.bot)} ${esc(f.label)}">
+        <button type="button" class="btn ghost sm" data-efsave="${key}" hidden>OK</button></span></div>`;
+    }
+    return `<label class="tg"><span class="tgl"><span>${esc(f.label)}</span><small>${sub}</small></span>
+      <input type="checkbox" class="sw${f.id === 'echtgeld' ? ' swlive' : ''}" data-ef="${key}"${f.wert ? ' checked' : ''}${f.gesperrt && !f.wert ? ' disabled' : ''} aria-label="${esc(b.bot)} ${esc(f.label)}"></label>`;
+  };
+  box.innerHTML = `${note ? `<div class="nhead ok"><b>${esc(note)}</b></div>` : ''}
+    <p class="lbl" style="margin:10px 0 4px;line-height:1.45">Schreibt direkt in <span class="mono">${esc(nur || 'die')}${nur ? '/' : ' '}settings.json</span> – wirksam ab dem nächsten Lauf.
+      Jede Änderung braucht die Notaus-PIN und landet in der Zeitleiste. Setzt ein Update (<span class="mono">update.sh</span>) einen Wert zurück, trägt das Cockpit deinen Wert wieder ein und meldet es.</p>
+    ${!d.pin_set ? '<div class="err">Keine Notaus-PIN auf dem Server – Einstellungen sind gesperrt.</div>'
+      : d.locked_min ? `<div class="err">Nach zu vielen falschen PINs gesperrt – noch ${d.locked_min} min.</div>`
+      : `<form class="goalform" id="einpinf" style="margin:4px 0" autocomplete="off"><label>Notaus-PIN<input type="password" id="einpin" inputmode="numeric" autocomplete="off" maxlength="12"
+          placeholder="${einstPinNow() ? 'PIN gemerkt (5 min)' : 'PIN eingeben'}"></label></form>`}
+    <div class="err" id="einerr" role="alert"></div>
+    ${d.bots.map((b) => `<div class="einbot">${nur ? '' : `<div class="einh"><b style="color:${botColor(b.bot)}">${esc(b.bot)}</b>
+        ${b.modus === 'papier' ? '<span class="pill paper">Papier</span>' : b.modus === 'echtgeld' ? '<span class="pill echt">Echtgeld</span>' : ''}
+        ${hid.has(b.bot) ? '<span class="pill">ausgeblendet</span>' : ''}</div>`}
+      ${b.felder.map((f) => feld(b, f)).join('')}</div>`).join('')}`;
+  const err = box.querySelector('#einerr');
+  const pinIn = box.querySelector('#einpin');
+  if (pinIn) pinIn.addEventListener('input', () => { einstPin = pinIn.value.trim(); einstPinTs = Date.now(); });
+  const lookup = (key) => { const [bn, fid] = key.split('|'); const b = d.bots.find((x) => x.bot === bn); return [b, b && b.felder.find((x) => x.id === fid)]; };
+  const send = async (key, wert, undo) => {
+    err.textContent = '';
+    const [b, f] = lookup(key);
+    const pin = einstPinNow();
+    if (pin.length < 4) { undo(); err.textContent = 'Erst die Notaus-PIN eingeben.'; pinIn?.focus(); return; }
+    if (f.id === 'echtgeld') {
+      const txt = wert ? `${b.bot} auf ECHTGELD umschalten?\n\nAb dem nächsten Lauf handelt ${b.bot} mit echtem Geld auf Bitget (eigener API-Schlüssel).`
+        : `${b.bot} auf PAPIER umschalten?\n\nAb dem nächsten Lauf keine echten Orders mehr. Offene Echtgeld-Positionen bei Bitget bitte selbst prüfen.`;
+      if (!confirm(txt)) { undo(); return; }
+    }
+    box.querySelectorAll('[data-ef]').forEach((x) => { x.disabled = true; });
+    try {
+      const j = await einstPost({ bot: b.bot, feld: f.id, wert, pin });
+      einstPinTs = Date.now();
+      einstNote = { text: `${b.bot}: ${f.label} gespeichert`, ts: Date.now() };
+      await refresh();
+      const nb = document.getElementById('einstbox');
+      if (nb && !nb.querySelector('.nhead')) await einstPanel(nb, j);
+    } catch (e) {
+      if (/PIN|gesperrt/.test(e.message)) { einstPin = ''; einstPinTs = 0; if (pinIn) pinIn.value = ''; }
+      undo(); err.textContent = e.message;
+      box.querySelectorAll('[data-ef]').forEach((x) => { const [, ff] = lookup(x.dataset.ef); x.disabled = Boolean(ff && ff.gesperrt && !ff.wert); });
+    }
+  };
+  box.querySelectorAll('input.sw[data-ef]').forEach((c) => c.addEventListener('change', () => {
+    send(c.dataset.ef, c.checked, () => { c.checked = !c.checked; });
+  }));
+  box.querySelectorAll('input.einum[data-ef]').forEach((n) => {
+    const ok = box.querySelector(`[data-efsave="${CSS.escape(n.dataset.ef)}"]`);
+    const alt = n.value;
+    n.addEventListener('input', () => { const chg = n.value !== alt; n.classList.toggle('chg', chg); ok.hidden = !chg; });
+    const go = () => { if (n.value === alt) return; send(n.dataset.ef, n.value === '' ? null : Number(n.value), () => { n.value = alt; n.classList.remove('chg'); ok.hidden = true; }); };
+    ok.addEventListener('click', go);
+    n.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+  });
+  box.querySelector('#einpinf')?.addEventListener('submit', (ev) => ev.preventDefault());
 }
 
 // CSV-Export aller geschlossenen Trades (alle Bots, auch ausgeblendete) fuer ein Jahr oder einen Monat
@@ -1453,6 +1557,8 @@ async function render() {
     } else if (r.name === 'bot') {
       const b = state.bots.find((x) => x.name === r.arg);
       if (!b) return;
+      const eb = document.getElementById('einstbox');
+      if (eb) einstPanel(eb).catch((e) => { eb.innerHTML = `<div class="empty">Einstellungen nicht ladbar (${esc(e.message)}).</div>`; });
       const pcx = document.getElementById('barochip'); if (pcx) baroChip(pcx, b.name);
       const enc = encodeURIComponent(r.arg);
       const [pts, st, trades, tradesAll, race, reports, transfers, open, teams] = await Promise.all([eq(r.arg), api(`/api/stats?bot=${enc}`),
@@ -1674,7 +1780,7 @@ let lastTouch = 0;
 document.addEventListener('pointerdown', () => { lastTouch = Date.now(); });
 setInterval(() => {
   if (document.hidden || scrubbing || Date.now() - lastTouch < 45000 || document.activeElement?.closest?.('#goalform')) return;
-  if (route().name === 'trade' || notausDirty()) return;
+  if (route().name === 'trade' || notausDirty() || einstDirty()) return;
   refresh();
 }, 30000);
 refresh();

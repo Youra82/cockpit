@@ -619,3 +619,13 @@ b.rk { color: var(--b4); }
 .ptrack .pren.paus { top: -6px; bottom: -6px; width: 4px; margin-left: -2px; border-radius: 0; box-shadow: none; background: repeating-linear-gradient(to bottom, var(--b4) 0 4px, transparent 4px 6px); }
 .ptrack .pstp { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--down); box-shadow: 0 0 0 1.5px var(--card); }
 .rkbox { line-height: 1.45; }
+/* Bot-Einstellungen (System) */
+.einbot { padding: 6px 0 2px; border-top: 1px solid var(--line); }
+.einbot:first-of-type { border-top: 0; }
+.einh { display: flex; align-items: center; gap: 6px; padding: 6px 0 0; }
+.einr { display: flex; align-items: center; gap: 6px; flex: none; }
+input.einum { width: 64px; font: inherit; font-size: 16px; text-align: center; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 6px 4px; }
+input.einum.chg { border-color: var(--accent); }
+input.sw.swlive:checked { background: var(--warn); }
+input.sw:disabled { opacity: .4; cursor: not-allowed; }
+.pill.echt { color: var(--warn); background: var(--warn-bg); }
