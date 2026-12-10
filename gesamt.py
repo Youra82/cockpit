@@ -14,6 +14,7 @@ darunter kann es noch Zufall sein.
 import json
 import math
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 
@@ -327,28 +328,73 @@ def lade_sim(path, cache={}):
 START_SIM = 100.0   # Startkapital je Bot am 01.01. in der Simulation (wie die Nachsimulation 2026)
 
 
-def mit_sim(pts, sim_bot, ab, bis):
+def mit_sim(teile, sim_bot, ab, bis):
     """Gewinnverlauf 'heutiger Bot ab 01.01.': Start mit START_SIM USDT, bis 'bis' die simulierten Stundenrenditen mit
-    Zinseszins, danach die echten Ergebnisse des Kontos in Prozent (Gewinnzuwachs / Kontostand davor) auf diesen Stand
-    weitergerechnet. pts: echte Punkte [(t, gewinn_kum, kontostand, einzahlungen_kum)] (darf leer sein).
-    Liefert (punkte, faktor): faktor = simuliertes Kapital jetzt / echter Kontostand jetzt (fuer das offene Ergebnis)."""
+    Zinseszins, danach die echten Ergebnisse in Prozent (Gewinnzuwachs / Kontostand davor) auf diesen Stand weiter-
+    gerechnet. teile: [(pts, von, bis_t)] zeitlich geordnet -- je Abschnitt die Quelle, die damals galt (Papierkonto
+    oder Bitget-Konto, siehe modus_abschnitte); pts = [(t, gewinn_kum, kontostand, einzahlungen_kum)], darf leer sein.
+    Liefert (punkte, faktor): faktor = simuliertes Kapital jetzt / echter Kontostand der letzten Quelle jetzt."""
     eq, out = START_SIM, [(ab, 0.0, START_SIM, 0.0)]
     for i, r in enumerate(sim_bot['r']):
         if r:
             eq *= 1 + r
             out.append((ab + (i + 1) * 3600, eq - START_SIM, eq, 0.0))
     out.append((bis, eq - START_SIM, eq, 0.0))
-    _, p = _stand(pts, bis) if pts else (0, None)
-    if p is None and pts:
-        p = pts[0]
-    if p:
+    real = None
+    for pts, von, bis_t in teile:
+        if not pts:
+            continue
+        von = max(von, bis)
+        _, p = _stand(pts, von)
+        if p is None:
+            p = pts[0]
         g0, bal = p[1], p[2]
         for t, g, b, _ in pts:
-            if t <= bis or t <= p[0]:
+            if t <= von or t <= p[0] or t > bis_t:
                 continue
             if bal and bal > 1:
                 eq *= 1 + (g - g0) / bal
             out.append((t, eq - START_SIM, eq, 0.0))
             g0, bal = g, b
-    real = pts[-1][2] if pts else None
+        real = pts[-1][2]
     return out, (eq / real if real and real > 1 else 1.0)
+
+
+def modi_merken(path, bots, modi=None, now=None):
+    """Papier/Echtgeld-Wechsel je Bot mit Zeitpunkt merken (data/modi.json: {bot: [[ts, 'papier'|'echtgeld'], ...]}).
+    Damit setzt die Gewinn-Anzeige den Verlauf eines umgeschalteten Bots aus den richtigen Quellen zusammen."""
+    if modi is None:
+        try:
+            with open(path, encoding='utf-8') as f:
+                modi = json.load(f)
+        except (OSError, ValueError):
+            modi = {}
+    neu = False
+    for b in bots:
+        m = b.get('modus')
+        if not b.get('sw') or b.get('twin_of') or m not in ('papier', 'echtgeld'):
+            continue
+        h = modi.setdefault(b['name'], [])
+        if not h or h[-1][1] != m:
+            h.append([int(now or time.time()), m])
+            neu = True
+    if neu:
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(modi, f)
+        os.replace(tmp, path)
+    return modi
+
+
+def modus_abschnitte(hist, ab, ende):
+    """[(modus, von, bis)] ab 'ab' aus der Wechsel-Liste; vor dem ersten Eintrag gilt dessen Modus."""
+    if not hist:
+        return []
+    out, m, t0 = [], hist[0][1], ab
+    for ts, mm in hist[1:]:
+        if ts > t0 and mm != m:
+            out.append((m, t0, ts))
+            t0 = ts
+        m = mm
+    out.append((m, t0, ende))
+    return out

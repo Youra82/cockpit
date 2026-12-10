@@ -50,6 +50,7 @@ BOTS_PATH = os.path.join(DATA, 'bots.json')
 SEEN_PATH = os.path.join(DATA, 'seen.json')
 GESAMT_PATH = os.path.join(DATA, 'gesamt.json')   # welche Bots in der Gesamtanzeige mitzaehlen
 SIM_PATH = os.path.join(DATA, 'sim_2026.json')        # Simulation 'heutige Bots ab 01.01.2026' (vom Desktop)
+MODI_PATH = os.path.join(DATA, 'modi.json')           # Papier/Echtgeld-Wechsel je Bot mit Zeitpunkt (Gewinn-Anzeige)
 BTC1H_PATH = os.path.join(DATA, 'btc_1h.json')     # oeffentliche BTC-Stundenkerzen fuer "Gewinn nach BTC-Kurs"
 SCEN_PATH = os.path.join(DATA, 'szenario_kurse.json')   # Tageskerzen fuer die historischen Worst-Case-Szenarien
 PRODUCT = 'USDT-FUTURES'
@@ -1415,6 +1416,10 @@ class Poller(threading.Thread):
                 log.exception('Einstellungen prüfen fehlgeschlagen')
         for b in self.all_bots:                  # Schalter Papier/Echtgeld bei jeder Abfrage neu lesen
             apply_mode(b)
+        try:                                     # Wechsel mit Zeitpunkt merken (Gewinn-Anzeige setzt den Verlauf zusammen)
+            self.modi = gesamt.modi_merken(MODI_PATH, self.all_bots, getattr(self, 'modi', None))
+        except Exception:
+            log.exception('Modus-Wechsel merken fehlgeschlagen')
         seen = set()
         for b in self.polled():
             if b.get('paper'):
@@ -2153,18 +2158,23 @@ class App:
         for fp, members in groups.items():
             b, paper = members[0], bool(members[0].get('paper'))
             names = [m['name'] for m in members]
-            with self.store.lock:
-                if paper:
-                    rows = self.store.db.execute('SELECT ts, realized FROM rsnaps WHERE fp=? ORDER BY ts', (fp,)).fetchall()
-                else:
-                    rows = self.store.db.execute('SELECT ts, balance, amount, fee, btype FROM bills WHERE fp=? '
-                                                 'ORDER BY ts, bid', (fp,)).fetchall()
-            pts = gesamt.punkte_papier(rows) if paper else gesamt.punkte_echt(rows, is_transfer)
+            pts = self.gesamt_punkte(fp, paper)
             item = items.get(b['name']) or {}
             sb = next((sim['bots'][n] for n in names if sim and n in sim['bots']), None)
             faktor, offen = None, item.get('upnl') or 0.0
             if sb:
-                pts, faktor = gesamt.mit_sim(pts, sb, sim['ab'], sim['bis'])
+                # Nach der Simulation: je Abschnitt die Quelle, die damals galt (Papier bis zum Umschalten, danach
+                # Bitget-Konto); ohne gemerkte Wechsel nur die heutige Quelle
+                teile = [(pts, sim['bis'], float('inf'))]
+                hist = (gesamt.modi_merken(MODI_PATH, [], getattr(self.poller, 'modi', None)) or {}).get(b['name'])
+                if b.get('sw') and not b.get('twin_of') and hist:
+                    teile = []
+                    for m, von, bis_t in gesamt.modus_abschnitte(hist, sim['bis'], float('inf')):
+                        if m == 'papier':
+                            teile.append((self.gesamt_punkte('paper:' + b['name'], True), von, bis_t))
+                        elif b.get('fp_live'):
+                            teile.append((self.gesamt_punkte(b['fp_live'], False), von, bis_t))
+                pts, faktor = gesamt.mit_sim(teile, sb, sim['ab'], sim['bis'])
                 offen *= faktor   # offenes Ergebnis im selben Massstab wie das simulierte Kapital
             konten.append({'name': ' + '.join(names), 'namen': names, 'paper': paper, 'zwilling_von': b.get('twin_of'),
                            'zaehlt': any(gesamt.zaehlt(n, paper, auswahl) for n in names), 'pts': pts,
@@ -2172,6 +2182,16 @@ class App:
                            'sim': {'start': gesamt.START_SIM, 'faktor': round(faktor, 3), 'ende': sb['ende'], 'dd': sb['dd'], 'trades': sb['trades'],
                                    'info': sb['info']} if sb else None})
         return konten
+
+    def gesamt_punkte(self, fp, paper):
+        """Gewinnverlauf eines Kontos: Papier aus den Kontostand-Schnappschuessen, Echtgeld aus dem Kontoauszug."""
+        with self.store.lock:
+            if paper:
+                rows = self.store.db.execute('SELECT ts, realized FROM rsnaps WHERE fp=? ORDER BY ts', (fp,)).fetchall()
+            else:
+                rows = self.store.db.execute('SELECT ts, balance, amount, fee, btype FROM bills WHERE fp=? '
+                                             'ORDER BY ts, bid', (fp,)).fetchall()
+        return gesamt.punkte_papier(rows) if paper else gesamt.punkte_echt(rows, is_transfer)
 
     def sim_info(self, konten):
         """Kennzeichnung fuer die App: welcher Zeitraum simuliert ist und mit welchen Bots."""
