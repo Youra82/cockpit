@@ -591,6 +591,7 @@ function viewHome() {
   <div id="actbox"></div>
   ${showSince() ? `<div id="sincebox">${SKEL}</div>` : ''}
   ${alertBar()}
+  <div id="gesamtbox"></div>
   <div class="card" id="capcard">
     <span class="lbl">Gesamtkapital (alle Konten, inkl. offener Positionen)</span>
     <span class="big" data-k="eq">${nf(t.equity)} <small>USDT</small></span>
@@ -1549,6 +1550,8 @@ async function render() {
         const ab = document.getElementById('actbox'); if (ab) drawActivityCard(ab, a);
         app.querySelectorAll('[data-act]').forEach((s) => { s.innerHTML = actPill(a, s.dataset.act); });
       }).catch(() => {});
+      // Gewinn-Anzeige als Karte: gleicher Zeitraum und gleiche Datenquelle wie die Seite (Standard: heutige Bots ab 1.1.)
+      cachedApi(`/api/gesamt?range=${gRng()}&quelle=${gQ()}${fromQ()}`, 60000).then((d) => { const gx = document.getElementById('gesamtbox'); if (gx) drawGesamtCard(gx, d); }).catch(() => {});
       cachedApi('/api/barometer', 120000).then((d) => { const bx = document.getElementById('barobox'); if (bx) drawBaroCard(bx, d); }).catch(() => {});
       loadFlow('flowbox', drawFlowCard);
       const sbx = document.getElementById('sincebox');

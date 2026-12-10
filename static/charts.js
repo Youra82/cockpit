@@ -1848,6 +1848,22 @@ function gWer(d) {
   const n = d.konten.filter((z) => z.zaehlt), np = n.filter((z) => z.paper).length;
   return `${n.length - np} Echtgeld${np ? ` + ${np} Papier` : ''}`;
 }
+// Kompakte Karte fuer die Uebersicht: Urteil, Summe, Zeiger -- Zeitraum und Quelle wie auf der Seite.
+// Keine Zeile heute/7/30 Tage: im Sim-Massstab wirkten diese Betraege wie echtes Geld.
+function drawGesamtCard(box, d) {
+  const u = d.urteil;
+  if (d.vorlaeufig) Object.keys(apiCache).filter((k) => k.startsWith('/api/gesamt')).forEach((k) => delete apiCache[k]);
+  if (!d.konten.some((z) => z.zaehlt)) {
+    box.innerHTML = `<a class="card gcard" href="#/gesamt"><div class="row2"><b>Gewinn-Anzeige</b><span class="muted">Bots wählen ›</span></div>
+      <div class="empty">Kein Bot zählt gerade mit.</div></a>`;
+    return;
+  }
+  box.innerHTML = `<a class="card gcard" href="#/gesamt" aria-label="Gewinn-Anzeige öffnen">
+    <div class="row2"><b>Gewinn-Anzeige</b><span class="muted">${gWer(d)} ›</span></div>
+    <div class="gsatz" style="color:var(${gVar(u)})">${esc(u.satz)}</div>${gSimPill(d)}
+    <div class="gsum"><b class="mono ${cls(d.zusammen)}">${signed(d.zusammen)} USDT</b><span class="muted"> · ${esc(d.name)}${d.pct != null ? ` · ${signed(d.pct, 1)} %` : ''} · inkl. offen</span></div>
+    ${gZeiger(u)}</a>`;
+}
 // Kurve "Gewinn seit Beginn des Zeitraums" mit Nulllinie: ueber null gruen, unter null rot; Finger zeigt Wert
 function gKurve(box, pts, simBis) {
   if (!pts || pts.length < 2) { box.innerHTML = '<div class="empty">Noch zu wenig Daten für eine Kurve.</div>'; return; }
