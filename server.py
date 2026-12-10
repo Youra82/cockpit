@@ -2211,7 +2211,12 @@ class App:
             tz = timezone(timedelta(hours=self.cfg['timezone_offset_hours']))
             konten = self.gesamt_konten(quelle)
             out = gesamt.berechne(konten, rng, now, tz)
-            out['fenster'] = gesamt.fenster(konten, now, tz)
+            wahl, sim = quelle, gesamt.lade_sim(SIM_PATH) if quelle == 'sim' else None
+            echt = self.gesamt_konten('echt') if quelle == 'sim' else konten
+            if sim and out['since'] >= sim['bis']:   # Zeitraum ganz nach der Simulation: echtes Geld, nicht hochgerechnet
+                quelle, konten = 'echt', echt
+                out = gesamt.berechne(konten, rng, now, tz)
+            out['fenster'] = gesamt.fenster(echt, now, tz)   # Heute/7/30 T der Karte immer echtes Geld
             try:
                 out['btc'] = gesamt.btc_profil(konten, self.btc_stunden(out['since']), out['since'], now, out['tage'])
             except Exception as e:   # ohne BTC-Kerzen bleibt der Rest der Anzeige
@@ -2219,7 +2224,7 @@ class App:
                 out['btc'], out['btc_fehler'] = None, f'{type(e).__name__}: {str(e)[:120]}'
 
             out['vorlaeufig'] = self.poller.polls == 0   # direkt nach dem Start fehlt noch das offene Ergebnis
-            out['quelle'], out['sim'] = quelle, self.sim_info(konten) if quelle == 'sim' else None
+            out['quelle'], out['quelle_wahl'], out['sim'] = quelle, wahl, self.sim_info(konten) if quelle == 'sim' else None
             out['sim_da'] = gesamt.lade_sim(SIM_PATH) is not None
             for z in out['konten']:
                 k = next((x for x in konten if x['name'] == z['name']), None)
@@ -2227,7 +2232,7 @@ class App:
                 if z['sim'] and z.get('seit') and z['seit'] - out['since'] < 86400:
                     z['seit'] = None   # Simulation beginnt 01.01. 00:00 UTC, also kurz nach Mitternacht Ortszeit: kein 'erst seit'
             if not out['vorlaeufig']:
-                self.gesamt_cache[(rng, quelle)] = (now, out)
+                self.gesamt_cache[(rng, wahl)] = (now, out)
             return out
 
     def btc_stunden(self, since_s):

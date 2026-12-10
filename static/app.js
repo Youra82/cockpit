@@ -591,7 +591,6 @@ function viewHome() {
   <div id="actbox"></div>
   ${showSince() ? `<div id="sincebox">${SKEL}</div>` : ''}
   ${alertBar()}
-  <div id="gesamtbox"></div>
   <div class="card" id="capcard">
     <span class="lbl">Gesamtkapital (alle Konten, inkl. offener Positionen)</span>
     <span class="big" data-k="eq">${nf(t.equity)} <small>USDT</small></span>
@@ -1028,6 +1027,8 @@ function groupBody(g, d) {
   ${viz('vizP', 'Ziel-Prognose', 'bei gleichem Tempo', 'Wann wäre das Ziel erreicht, wenn es so weitergeht wie zuletzt?')}`;
   if (g === 'bots') return `<a class="card zlink" href="#/barometer"><div class="row2"><b>Botbarometer</b><span class="muted">öffnen ›</span></div>
     <span class="lbl">Alle eingeschalteten Bots automatisch bewertet und gewichtet, Echtgeld und Papier</span></a>
+  <a class="card zlink" href="#/gesamt"><div class="row2"><b>Gewinn-Anzeige</b><span class="muted">öffnen ›</span></div>
+    <span class="lbl">Verdienen die Bots zusammen Geld? Heutige Bots ab 1.1. (Simulation) oder nur echte Daten, BTC-Chart mit Bot-Oszillator</span></a>
   ${viz('vizS', 'Zeugnis &amp; Live gegen Backtest', 'Note je Bot', 'Welcher Bot läuft gut, welcher braucht Aufmerksamkeit? Die Note setzt sich aus Laufen, Live gegen Backtest, Gewinn, Rückgang und Gebühren zusammen. Zeile antippen zeigt die Begründung und den täglichen Live-Check des Bots.')}
   ${viz('vizB', 'Bot-Rennen', 'Start = 100', 'Welcher Bot entwickelt sich am besten, egal wie viel Geld auf seinem Konto liegt? Ein- und Auszahlungen zählen nicht als Gewinn oder Verlust: Sie sind herausgerechnet und mit einem kleinen Dreieck markiert (▲ Einzahlung, ▼ Auszahlung).')}
   ${viz('vizK', 'Welche Coins bringen Geld?', '90 Tage', 'Gewinn und Verlust je Coin, für jeden Bot einzeln.')}
@@ -1495,7 +1496,7 @@ async function render() {
   if (!state) return;
   const r = route();
   tabs.hidden = false;
-  const tab = { bot: 'home', trade: 'home', kpi: 'home', barometer: 'home', geldfluss: 'home', gesamt: 'home', zonen: 'auswertung' }[r.name] || r.name;
+  const tab = { bot: 'home', trade: 'home', kpi: 'home', barometer: 'home', geldfluss: 'home', gesamt: 'auswertung', zonen: 'auswertung' }[r.name] || r.name;
   for (const a of tabs.querySelectorAll('a')) a.classList.toggle('on', a.dataset.tab === tab);
   const badge = document.getElementById('badge');
   const crit = groupAlerts(liveAlerts().filter((a) => a.level !== 'info')).length;
@@ -1549,7 +1550,6 @@ async function render() {
         app.querySelectorAll('[data-act]').forEach((s) => { s.innerHTML = actPill(a, s.dataset.act); });
       }).catch(() => {});
       cachedApi('/api/barometer', 120000).then((d) => { const bx = document.getElementById('barobox'); if (bx) drawBaroCard(bx, d); }).catch(() => {});
-      cachedApi(`/api/gesamt?range=30&quelle=${gQ()}${fromQ()}`, 60000).then((d) => { const gx = document.getElementById('gesamtbox'); if (gx) drawGesamtCard(gx, d); }).catch(() => {});
       loadFlow('flowbox', drawFlowCard);
       const sbx = document.getElementById('sincebox');
       if (sbx) cachedApi(`/api/since?ts=${sinceTs}`, 60000).then((d) => { if (sbx.isConnected) drawSince(sbx, d); }).catch(() => sbx.remove());

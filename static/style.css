@@ -670,3 +670,4 @@ input.sw:disabled { opacity: .4; cursor: not-allowed; }
 .gsimleg i { width: 14px; height: 8px; border-radius: 2px; background: var(--dim); opacity: 0.45; }
 .gsimhint { align-items: flex-start; line-height: 1.45; }
 .gsimhint b { white-space: normal; }
+

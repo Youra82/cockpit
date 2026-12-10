@@ -64,7 +64,7 @@ Die API-Schlüssel kommen aus der `secret.json` des jeweiligen Bots. Nutzen zwei
 
 ## Gewinn-Anzeige
 
-Übersicht → Karte **Gewinn-Anzeige** ganz oben (ganze Seite `#/gesamt`). Sie beantwortet eine Frage: Verdienen die Bots zusammen Geld oder verlieren sie welches?
+Auswertung → Bots → **Gewinn-Anzeige** (Seite `#/gesamt`; keine Karte in der Übersicht, weil die simulierten Beträge dort mit echtem Geld verwechselt wurden). Sie beantwortet eine Frage: Verdienen die Bots zusammen Geld oder verlieren sie welches?
 
 - **Wer zählt:** Alle Echtgeld-Bots zählen von selbst mit. Papier-Bots (auch Zwillinge) lassen sich auf der Seite jederzeit dazuschalten, und jeder Bot lässt sich wieder abwählen. Die Auswahl steht in `data/gesamt.json`. Bots mit gemeinsamem Konto zählen einmal, ausgeblendete Bots stehen nicht in der Liste.
 - **Echtgeld:** Grundlage ist der Bitget-Kontoauszug. Gewinn sind alle Buchungen außer Ein- und Auszahlungen, also Trades, Gebühren, Funding und Liquidationen. **Papier:** Grundlage ist der Verlauf des Papierkontos.

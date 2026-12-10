@@ -1848,23 +1848,6 @@ function gWer(d) {
   const n = d.konten.filter((z) => z.zaehlt), np = n.filter((z) => z.paper).length;
   return `${n.length - np} Echtgeld${np ? ` + ${np} Papier` : ''}`;
 }
-// Kompakte Karte fuer die Uebersicht
-function drawGesamtCard(box, d) {
-  const u = d.urteil;
-  if (d.vorlaeufig) Object.keys(apiCache).filter((k) => k.startsWith('/api/gesamt')).forEach((k) => delete apiCache[k]);
-  if (!d.konten.some((z) => z.zaehlt)) {
-    box.innerHTML = `<a class="card gcard" href="#/gesamt"><div class="row2"><b>Gewinn-Anzeige</b><span class="muted">Bots wählen ›</span></div>
-      <div class="empty">Kein Bot zählt gerade mit.</div></a>`;
-    return;
-  }
-  box.innerHTML = `<a class="card gcard" href="#/gesamt" aria-label="Gewinn-Anzeige öffnen">
-    <div class="row2"><b>Gewinn-Anzeige</b><span class="muted">${gWer(d)} ›</span></div>
-    <div class="gsatz" style="color:var(${gVar(u)})">${esc(u.satz)}</div>${gSimPill(d)}
-    <div class="gsum"><b class="mono ${cls(d.zusammen)}">${signed(d.zusammen)} USDT</b><span class="muted"> · ${esc(d.name)}${d.pct != null ? ` · ${signed(d.pct, 1)} %` : ''} · inkl. offen</span></div>
-    ${gZeiger(u)}
-    <div class="gfen">${d.fenster.map((f) => `<div><span class="lbl">${esc(f.name)}</span><b class="mono ${cls(f.gewinn)}">${signed(f.gewinn)}</b></div>`).join('')}</div>
-    <span class="lbl">Zeile unten: nur realisiert, ohne offene Positionen${d.sim ? ` · bis ${gSimDatum(d.sim.bis)} simuliert` : ''}</span></a>`;
-}
 // Kurve "Gewinn seit Beginn des Zeitraums" mit Nulllinie: ueber null gruen, unter null rot; Finger zeigt Wert
 function gKurve(box, pts, simBis) {
   if (!pts || pts.length < 2) { box.innerHTML = '<div class="empty">Noch zu wenig Daten für eine Kurve.</div>'; return; }
@@ -1962,6 +1945,7 @@ function drawGesamt(box, d, onToggle) {
     : '<div class="empty">Kein Bot zählt gerade mit. Unten einschalten.</div>'}
   </div>
   ${gSimBis(d) ? `<div class="hint gsimhint"><span class="grow"><b>Bis ${gSimDatum(d.sim.bis)} simuliert</b> (${d.sim.bots.map(esc).join(', ')}): die heutigen Einstellungen der Bots mit wöchentlicher Portfolio-Auswahl wie live. Jeder Bot startet am 01.01. mit ${nf(d.sim.start, 0)} USDT, mit Zinseszins. Ab ${gSimAb(d.sim.bis)} zählen die echten Ergebnisse der Konten vom Mini-PC, in Prozent auf diesen Stand weitergerechnet. Die Beträge sind deshalb nicht dein echter Kontostand. Bei mbot, fibot und evobot wurden die heutigen Configs teils auf 2026 ausgesucht, dort fällt die Simulation zu gut aus.${d.konten.some((z) => z.sim && !z.zaehlt) ? ` <b>Auch simuliert, zählt aber noch nicht mit:</b> ${d.konten.filter((z) => z.sim && !z.zaehlt).map((z) => esc(z.name)).join(', ')}. Unten dazuschalten.` : ''}</span></div>`
+    : d.quelle_wahl === 'sim' && d.quelle === 'echt' ? '<div class="hint"><span class="grow">Dieser Zeitraum liegt ganz nach der Simulation: echtes Geld deiner Konten, nichts hochgerechnet.</span></div>'
     : d.quelle === 'echt' && d.sim_da ? '<div class="hint"><span class="grow">Nur echte Kontodaten. Die Echtgeld-Bots laufen erst seit Mai/Juni, der Kontoauszug reicht bis Anfang August zurück.</span></div>' : ''}
   ${any ? `<h2>BTC-Chart mit Bot-Oszillator <small>zoombar, ganzer Verlauf</small></h2><div class="card" id="gosz">${SKEL}</div>
   <h2>Gewinn im Zeitraum <small>realisiert, aufsummiert</small></h2><div class="card" id="gkurve"></div>
@@ -2073,6 +2057,8 @@ const oszState = { view: null, w: null };
 const OSZ_W = [[24, '1 T'], [72, '3 T'], [168, '7 T']];
 function drawBotOszi(box, data) {
   const R = (data && data.k) || [], simBis = data && data.sim ? data.sim.bis : null;
+  // Im Sim-Modus sind die Betraege im Massstab 'Start 100 USDT je Bot am 01.01.', nicht echtes Geld
+  const ME = simBis ? ` <small class="muted">(Maßstab ${nf(data.sim.start || 100, 0)} USDT je Bot ab 1.1.)</small>` : '';
   if (R.length < 30) { box.innerHTML = `<div class="empty">${data && data.fehler ? `BTC-Kerzen nicht ladbar (${esc(data.fehler)}).` : 'Noch zu wenig Verlauf für den Oszillator.'}</div>`; return; }
   const N = R.length;
   const Wh = OSZ_W.some(([v]) => v === oszState.w) ? oszState.w : (oszState.w = 72);
@@ -2127,7 +2113,7 @@ function drawBotOszi(box, data) {
   const rest = () => {
     const last = C[C.length - 1], wann = b === N - 1 ? 'jetzt' : `am ${dd(R[b][0])}`;
     info.innerHTML = `<span>${dd(R[a][0])} – ${b === N - 1 ? 'jetzt' : dd(R[b][0])} · Kerze ${kl(K)} · Fenster ${wl}</span>
-      <span>Oszillator ${wann} <b class="${cls(last.o)}">${signed(last.o, 0)}</b> · Bots letzte ${wl} <b class="${cls(last.n)}">${signed(last.n)} USDT</b></span>`;
+      <span>Oszillator ${wann} <b class="${cls(last.o)}">${signed(last.o, 0)}</b> · Bots letzte ${wl} <b class="${cls(last.n)}">${signed(last.n)} USDT</b>${ME}</span>`;
   };
   const xOf = (i) => X0 + (i + 0.5) / C.length * (X1 - X0);
   function draw() {
@@ -2193,7 +2179,7 @@ function drawBotOszi(box, data) {
     const i = Math.max(0, Math.min(C.length - 1, Math.floor(frac(px) * C.length))), k = C[i], vl = svg.querySelector('.ovl');
     vl.setAttribute('x1', xOf(i)); vl.setAttribute('x2', xOf(i)); vl.setAttribute('visibility', 'visible');
     info.innerHTML = `<span>${dt(k.t)}${K > 1 ? ` · Kerze ${kl(K)}` : ''}${simBis && k.t < simBis ? ' · <b>simuliert</b>' : ''} · BTC <b style="color:var(--btc)">${nf(k.c, 0)}</b></span>
-      <span>Oszillator <b class="${cls(k.o)}">${signed(k.o, 0)}</b> · Bots letzte ${wl} <b class="${cls(k.n)}">${signed(k.n)}</b> · in dieser Kerze <b class="${cls(k.g)}">${signed(k.g)}</b> USDT</span>`;
+      <span>Oszillator <b class="${cls(k.o)}">${signed(k.o, 0)}</b> · Bots letzte ${wl} <b class="${cls(k.n)}">${signed(k.n)}</b> · in dieser Kerze <b class="${cls(k.g)}">${signed(k.g)}</b> USDT${ME}</span>`;
   };
   const unpick = () => { const vl = svg.querySelector('.ovl'); if (vl) vl.setAttribute('visibility', 'hidden'); rest(); };
   const zoomAt = (f, px) => {
