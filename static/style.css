@@ -629,3 +629,44 @@ input.einum.chg { border-color: var(--accent); }
 input.sw.swlive:checked { background: var(--warn); }
 input.sw:disabled { opacity: .4; cursor: not-allowed; }
 .pill.echt { color: var(--warn); background: var(--warn-bg); }
+
+/* Gewinn-Anzeige (Uebersicht + #/gesamt) */
+.gsatz { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+.gsatz.big2 { font-size: 24px; }
+.gsum { font-size: 13px; }
+.gsum b { font-size: 17px; }
+.gz { position: relative; padding: 6px 0 0; }
+.gzb { position: relative; height: 10px; border-radius: 5px; overflow: hidden; background: var(--soft); }
+.gzb i { position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--card); }
+.gzb i:first-child { border-left: 0; }
+.gzn { position: absolute; top: 1px; width: 6px; height: 20px; margin-left: -3px; border-radius: 3px; background: var(--text); box-shadow: 0 0 0 2px var(--card); }
+.gzl { display: flex; justify-content: space-between; margin-top: 6px; font-size: 10.5px; color: var(--dim); line-height: 1.2; }
+.gzl span:nth-child(2) { text-align: center; }
+.gzl span:last-child { text-align: right; }
+.gfen { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 10px 12px; border-radius: 14px; background: var(--bg); border: 1px solid var(--line); }
+.gfen div { display: grid; gap: 2px; min-width: 0; }
+.gfen b { font-size: 13.5px; white-space: nowrap; }
+.gtip { min-height: 16px; }
+.gbars .chart { height: 90px; }
+.gsec { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; padding: 12px 0 2px; }
+#gsel .tgn b { border-left: 3px solid var(--bc); padding-left: 7px; }
+.gbtc .chart, .gby { height: 220px; }
+.gbtc .gbj { position: absolute; left: 4px; transform: translateY(-120%); font-size: 10px; color: var(--btc); pointer-events: none; white-space: nowrap; }
+.gbtc .gbsel { position: absolute; left: 63%; right: 0; border: 1px solid var(--muted); border-radius: 3px; pointer-events: none; }
+.gbtc .gbsel[hidden] { display: none; }
+.gbx { position: relative; padding-right: 36%; }
+.gbx .gbxp { position: absolute; right: 0; width: 34%; text-align: center; color: var(--dim); }
+.gbsum { display: grid; gap: 4px; font-size: 13px; }
+.gbsum small { color: var(--dim); }
+.gfen.g2 { grid-template-columns: 1fr 1fr; }
+.ozs button { flex: 1; }
+.ophasen { display: grid; gap: 4px; }
+.ochips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ochips .chip { border: 0; cursor: pointer; font-family: var(--mono); font-size: 12px; min-height: 32px; }
+
+/* Gewinn-Anzeige: simulierter Teil */
+.pill.sim { align-self: flex-start; justify-self: start; width: max-content; color: var(--muted); background: var(--soft); border: 1px dashed var(--dim); display: inline-block; margin-top: 4px; }
+.gsimleg { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.gsimleg i { width: 14px; height: 8px; border-radius: 2px; background: var(--dim); opacity: 0.45; }
+.gsimhint { align-items: flex-start; line-height: 1.45; }
+.gsimhint b { white-space: normal; }

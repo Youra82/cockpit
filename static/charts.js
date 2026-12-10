@@ -1824,3 +1824,430 @@ function drawFlowPage(box, d) {
     Die Lage-Zeile wird rot bzw. grün, wenn ETF (7 Tage), Liquidationen und Futures-Geld in dieselbe Richtung zeigen. Stand ${timeStr(d.ts * 1000)}, neu alle 5 Minuten.</div></div>`);
   box.innerHTML = parts.join('');
 }
+
+// ------------------------------------------------------------------ Gewinn-Anzeige (Server: /api/gesamt)
+// Verdienen die Bots zusammen Geld? Echtgeld-Bots zaehlen immer (abwaehlbar), Papier-Bots nur, wenn gewaehlt.
+// Summe = realisiert im Zeitraum (Kontoauszug, ohne Ein-/Auszahlungen) + offen jetzt. Zeiger = t-Wert der Tage.
+const gVar = (u) => (u.richtung > 0 ? '--up' : u.richtung < 0 ? '--down' : '--muted');
+const G_SEG = [[-3, -2, '--down', 0.9], [-2, -1, '--down', 0.45], [-1, 1, '--dim', 0.55], [1, 2, '--up', 0.45], [2, 3, '--up', 0.9]];
+function gZeiger(u) {
+  const x = (v) => (v + 3) / 6 * 100;
+  const t = u.t == null ? null : Math.max(-3, Math.min(3, u.t));
+  return `<div class="gz" role="img" aria-label="Zeiger: ${u.t == null ? 'noch kein Wert' : `t ${nf(u.t, 1)}`}, ${esc(u.sicher_text)}">
+    <div class="gzb">${G_SEG.map(([a, b, c, o]) => `<i style="left:${x(a)}%;width:${x(b) - x(a)}%;background:var(${c});opacity:${o}"></i>`).join('')}</div>
+    ${t == null ? '' : `<b class="gzn" style="left:${x(t).toFixed(1)}%"></b>`}
+    <div class="gzl"><span>verlieren<br>deutlich</span><span>kann Zufall sein</span><span>verdienen<br>deutlich</span></div></div>`;
+}
+// Simulation (heutige Bots ab 01.01., Server: data/sim_2026.json): reicht der Zeitraum in den simulierten Teil?
+const gSimBis = (d) => (d.sim && d.since < d.sim.bis ? d.sim.bis : null);
+// Umschaltpunkt ist 00:00 UTC: letzter simulierter Tag = UTC-Tag davor, erster echter = UTC-Tag des Punkts
+const gSimDatum = (bis) => new Date((bis - 1) * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+const gSimAb = (bis) => new Date(bis * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+const gSimPill = (d) => (gSimBis(d) ? `<span class="pill sim" title="bis ${gSimDatum(d.sim.bis)} simuliert, danach echte Kontodaten">bis ${gSimDatum(d.sim.bis)} simuliert · Start ${nf(d.sim.start, 0)} USDT je Bot</span>` : '');
+function gWer(d) {
+  const n = d.konten.filter((z) => z.zaehlt), np = n.filter((z) => z.paper).length;
+  return `${n.length - np} Echtgeld${np ? ` + ${np} Papier` : ''}`;
+}
+// Kompakte Karte fuer die Uebersicht
+function drawGesamtCard(box, d) {
+  const u = d.urteil;
+  if (d.vorlaeufig) Object.keys(apiCache).filter((k) => k.startsWith('/api/gesamt')).forEach((k) => delete apiCache[k]);
+  if (!d.konten.some((z) => z.zaehlt)) {
+    box.innerHTML = `<a class="card gcard" href="#/gesamt"><div class="row2"><b>Gewinn-Anzeige</b><span class="muted">Bots wählen ›</span></div>
+      <div class="empty">Kein Bot zählt gerade mit.</div></a>`;
+    return;
+  }
+  box.innerHTML = `<a class="card gcard" href="#/gesamt" aria-label="Gewinn-Anzeige öffnen">
+    <div class="row2"><b>Gewinn-Anzeige</b><span class="muted">${gWer(d)} ›</span></div>
+    <div class="gsatz" style="color:var(${gVar(u)})">${esc(u.satz)}</div>${gSimPill(d)}
+    <div class="gsum"><b class="mono ${cls(d.zusammen)}">${signed(d.zusammen)} USDT</b><span class="muted"> · ${esc(d.name)}${d.pct != null ? ` · ${signed(d.pct, 1)} %` : ''} · inkl. offen</span></div>
+    ${gZeiger(u)}
+    <div class="gfen">${d.fenster.map((f) => `<div><span class="lbl">${esc(f.name)}</span><b class="mono ${cls(f.gewinn)}">${signed(f.gewinn)}</b></div>`).join('')}</div>
+    <span class="lbl">Zeile unten: nur realisiert, ohne offene Positionen${d.sim ? ` · bis ${gSimDatum(d.sim.bis)} simuliert` : ''}</span></a>`;
+}
+// Kurve "Gewinn seit Beginn des Zeitraums" mit Nulllinie: ueber null gruen, unter null rot; Finger zeigt Wert
+function gKurve(box, pts, simBis) {
+  if (!pts || pts.length < 2) { box.innerHTML = '<div class="empty">Noch zu wenig Daten für eine Kurve.</div>'; return; }
+  const W = 320, H = 120, pad = 8;
+  const vs = pts.map((p) => p.v);
+  let lo = Math.min(0, ...vs), hi = Math.max(0, ...vs);
+  if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+  const x = (i) => i / (pts.length - 1) * W, y = (v) => pad + (1 - (v - lo) / (hi - lo)) * (H - 2 * pad);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
+  const y0 = y(0).toFixed(1), id = 'gk' + Math.random().toString(36).slice(2, 7);
+  const area = `${line} L${W} ${y0} L0 ${y0} Z`;
+  const lab = (t) => new Date(t * 1000).toLocaleString('de-DE', pts[pts.length - 1].t - pts[0].t <= 2 * 86400
+    ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit' });
+  // Skala: oben, Null, unten -- Werte zu nah an der Null weglassen, damit nichts uebereinander steht
+  const ax = [[hi, signed(hi, 0)], [0, '0'], [lo, signed(lo, 0)]].filter(([v], i) => i === 1 || Math.abs(y(v) - y(0)) > H * 0.14);
+  const si = simBis ? pts.findIndex((p) => p.t >= simBis) : -1, simX = si > 0 ? x(si) : null;
+  box.innerHTML = `<div class="chartwrap"><div class="yaxis" style="width:7ch" aria-hidden="true">
+      ${ax.map(([v, l]) => `<span style="top:${(y(v) / H * 100).toFixed(1)}%">${l}</span>`).join('')}</div>
+    <div class="scrub"><svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Gewinn im Zeitraum, zuletzt ${signed(vs[vs.length - 1])} USDT">
+      <defs><clipPath id="${id}a"><rect x="0" y="0" width="${W}" height="${y0}"/></clipPath><clipPath id="${id}b"><rect x="0" y="${y0}" width="${W}" height="${H}"/></clipPath></defs>
+      ${simX == null ? '' : `<rect x="0" y="0" width="${simX.toFixed(1)}" height="${H}" fill="var(--dim)" opacity="0.13"/>
+      <line x1="${simX.toFixed(1)}" x2="${simX.toFixed(1)}" y1="0" y2="${H}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>`}
+      <line x1="0" x2="${W}" y1="${y0}" y2="${y0}" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
+      <path d="${area}" fill="var(--up)" fill-opacity="0.16" clip-path="url(#${id}a)"/><path d="${area}" fill="var(--down)" fill-opacity="0.16" clip-path="url(#${id}b)"/>
+      <path d="${line}" fill="none" stroke="var(--up)" stroke-width="2" clip-path="url(#${id}a)" vector-effect="non-scaling-stroke"/>
+      <path d="${line}" fill="none" stroke="var(--down)" stroke-width="2" clip-path="url(#${id}b)" vector-effect="non-scaling-stroke"/></svg>
+      <i class="sline" hidden></i><i class="sdot" hidden></i></div></div>
+    <div class="xaxis"><span>${lab(pts[0].t)}</span><span>${lab(pts[Math.floor(pts.length / 2)].t)}</span><span>jetzt</span></div>
+    ${simX == null ? '' : `<div class="lbl gsimleg"><i></i>grau hinterlegt = simuliert (bis ${gSimDatum(simBis)}), danach echt</div>`}
+    <div class="gtip lbl" aria-live="polite">Finger auf die Kurve: Stand zu diesem Zeitpunkt</div>`;
+  const sc = box.querySelector('.scrub'), sl = sc.querySelector('.sline'), sd = sc.querySelector('.sdot'), tip = box.querySelector('.gtip');
+  const pick = (ev) => {
+    const r = sc.getBoundingClientRect(), cx = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round(cx / r.width * (pts.length - 1)))), p = pts[i];
+    sl.hidden = sd.hidden = false;
+    sl.style.left = sd.style.left = `${x(i) / W * 100}%`; sd.style.top = `${y(p.v) / H * 100}%`;
+    tip.innerHTML = `${new Date(p.t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}: <b class="${cls(p.v)}">${signed(p.v)} USDT</b>${simBis && p.t < simBis ? ' · simuliert' : ''}`;
+  };
+  const leave = () => { sl.hidden = sd.hidden = true; };
+  sc.addEventListener('pointermove', pick); sc.addEventListener('pointerdown', pick); sc.addEventListener('pointerleave', leave);
+  sc.addEventListener('touchmove', (e) => { e.preventDefault(); pick(e); }, { passive: false });
+}
+// Tagesergebnisse als Balken um die Nulllinie (Antippen zeigt den Tag)
+// Ab 120 Tagen werden die Balken zu duenn: dann Wochen (je 7 Tage ab dem ersten Tag des Zeitraums)
+const gWochen = (tage) => (tage.length > 120 ? tage.reduce((o, d, i) => { if (i % 7 === 0) o.push({ t: d.t, v: 0, w: 1 }); o[o.length - 1].v += d.v; return o; }, []) : tage);
+function gTage(box, tage, simBis) {
+  if (!tage || tage.length < 2) { box.innerHTML = '<div class="empty">Ab zwei Tagen gibt es hier Tagesbalken.</div>'; return; }
+  tage = gWochen(tage);
+  const wo = !!tage[0].w;
+  const W = 320, H = 90, m = Math.max(0.01, ...tage.map((d) => Math.abs(d.v))), bw = W / tage.length, mid = H / 2;
+  const bars = tage.map((d, i) => {
+    const h = Math.max(1, Math.abs(d.v) / m * (mid - 4));
+    return `<rect x="${(i * bw + Math.min(1, bw * 0.15)).toFixed(1)}" y="${(d.v >= 0 ? mid - h : mid).toFixed(1)}" width="${Math.max(0.8, bw - Math.min(2, bw * 0.3)).toFixed(1)}" height="${h.toFixed(1)}" rx="${Math.min(2, bw / 4).toFixed(1)}" fill="var(${d.v > 0 ? '--up' : d.v < 0 ? '--down' : '--dim'})"${simBis && d.t < simBis ? ' opacity="0.45"' : ''}/>`;
+  }).join('');
+  const day = (t) => new Date(t * 1000).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
+  box.innerHTML = `<div class="scrub gbars"><svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Ergebnis je Tag, ${tage.length} Tage">
+      <line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>${bars}</svg><i class="sline" hidden></i></div>
+    <div class="xaxis"><span>${day(tage[0].t)}</span><span>${wo ? 'beste/schlechteste Woche' : 'höchster Tag'} ±${nf(m)} USDT</span><span>heute</span></div>
+    ${simBis && tage[0].t < simBis ? `<div class="lbl gsimleg"><i></i>blasse Balken = simuliert (bis ${gSimDatum(simBis)}), kräftige = echt</div>` : ''}
+    <div class="gtip lbl" aria-live="polite">Antippen: Ergebnis ${wo ? 'der Woche' : 'des Tages'}</div>`;
+  const sc = box.querySelector('.scrub'), sl = sc.querySelector('.sline'), tip = box.querySelector('.gtip');
+  const pick = (ev) => {
+    const r = sc.getBoundingClientRect(), cx = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+    const i = Math.max(0, Math.min(tage.length - 1, Math.floor(cx / r.width * tage.length))), d = tage[i];
+    sl.hidden = false; sl.style.left = `${(i + 0.5) / tage.length * 100}%`;
+    tip.innerHTML = `${wo ? 'Woche ab ' : ''}${day(d.t)}${i === tage.length - 1 ? ' (läuft noch)' : ''}: <b class="${cls(d.v)}">${signed(d.v)} USDT</b>${simBis && d.t < simBis ? ' · simuliert' : ''}`;
+  };
+  sc.addEventListener('pointermove', pick); sc.addEventListener('pointerdown', pick);
+  sc.addEventListener('pointerleave', () => { sl.hidden = true; });
+}
+function gZeile(z) {
+  const sm = z.sim ? `<br><span class="lbl">Simulation: 01.01. ${nf(z.sim.start, 0)} USDT → 08.12. ${nf(z.sim.ende, 0)} USDT (größter Rückgang ${nf(z.sim.dd, 0)} %, ${z.sim.trades} Trades), danach echte Prozent des Kontos · ${esc(z.sim.info)}</span>` : '';
+  const tag = z.zwilling_von ? `<span class="pill twin">Zwilling von ${esc(z.zwilling_von)}</span>` : z.paper ? '<span class="pill paper">Papier</span>' : '';
+  const neu = z.seit ? ` · Daten erst seit ${new Date(z.seit * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })}` : '';
+  return `<label class="tg"><span class="tgl"><span class="tgn" style="--bc:${botColor(z.namen[0])}"><b>${esc(z.name)}</b>${tag}</span>
+      <small>${z.gewinn == null ? 'noch keine Kontodaten' : `<b class="${cls(z.gewinn)}">${signed(z.gewinn)} USDT</b>${z.pct != null ? ` (${signed(z.pct, 1)} %)` : ''} realisiert`}${z.offen ? ` · offen <span class="${cls(z.offen)}">${signed(z.offen)}</span>` : ''}${neu}${sm}</small></span>
+    <input type="checkbox" class="sw" data-gsel="${esc(z.namen[0])}"${z.zaehlt ? ' checked' : ''} aria-label="${esc(z.name)} in der Gewinn-Anzeige mitzählen"></label>`;
+}
+// Ganze Seite: Urteil, Zeiger, Kurve, Tagesbalken, Auswahl der Bots
+function drawGesamt(box, d, onToggle) {
+  const u = d.urteil, echt = d.konten.filter((z) => !z.paper), pap = d.konten.filter((z) => z.paper);
+  if (d.vorlaeufig) Object.keys(apiCache).filter((k) => k.startsWith('/api/gesamt')).forEach((k) => delete apiCache[k]);
+  const any = d.konten.some((z) => z.zaehlt);
+  box.innerHTML = `${d.vorlaeufig ? '<div class="hint"><span class="grow">Der Server ist gerade gestartet. Die offenen Positionen fehlen noch, in einer Minute neu laden.</span></div>' : ''}
+  <div class="card">
+    ${any ? `<div class="gsatz big2" style="color:var(${gVar(u)})">${esc(u.satz)}</div>${gSimPill(d)}
+    <span class="lbl">${esc(d.name)} · ${gWer(d)} · ${esc(u.sicher_text)}</span>
+    <div class="split">
+      <div><span class="lbl">Realisiert</span><b class="${cls(d.realisiert)}">${signed(d.realisiert)}</b><small>${esc(d.name)}, ohne Ein-/Auszahlungen${gSimBis(d) ? ', teils simuliert' : ''}</small></div>
+      <i>+</i><div><span class="lbl">Offen jetzt</span><b class="${cls(d.offen)}">${signed(d.offen)}</b><small>laufende Trades</small></div>
+      <i>=</i><div><span class="lbl">Zusammen</span><b class="${cls(d.zusammen)}">${signed(d.zusammen)}</b><small>${d.pct != null ? `${signed(d.pct, 1)} % vom Einsatz` : 'USDT'}</small></div></div>
+    ${d.papier.anzahl ? `<span class="lbl">davon Echtgeld <b class="${cls(d.echt.gewinn + d.echt.offen)}">${signed(d.echt.gewinn + d.echt.offen)}</b> · Papier <b class="${cls(d.papier.gewinn + d.papier.offen)}">${signed(d.papier.gewinn + d.papier.offen)}</b> USDT</span>` : ''}
+    ${gZeiger(u)}
+    <span class="lbl">${u.t == null ? `${u.tage} Tag${u.tage === 1 ? '' : 'e'} – für den Zeiger braucht es mindestens 5.` : `t-Wert ${nf(u.t, 1)} aus ${u.tage} Tagen · ${u.plus_tage} Plus-, ${u.minus_tage} Minustage`}</span>`
+    : '<div class="empty">Kein Bot zählt gerade mit. Unten einschalten.</div>'}
+  </div>
+  ${gSimBis(d) ? `<div class="hint gsimhint"><span class="grow"><b>Bis ${gSimDatum(d.sim.bis)} simuliert</b> (${d.sim.bots.map(esc).join(', ')}): die heutigen Einstellungen der Bots mit wöchentlicher Portfolio-Auswahl wie live. Jeder Bot startet am 01.01. mit ${nf(d.sim.start, 0)} USDT, mit Zinseszins. Ab ${gSimAb(d.sim.bis)} zählen die echten Ergebnisse der Konten vom Mini-PC, in Prozent auf diesen Stand weitergerechnet. Die Beträge sind deshalb nicht dein echter Kontostand. Bei mbot, fibot und evobot wurden die heutigen Configs teils auf 2026 ausgesucht, dort fällt die Simulation zu gut aus.${d.konten.some((z) => z.sim && !z.zaehlt) ? ` <b>Auch simuliert, zählt aber noch nicht mit:</b> ${d.konten.filter((z) => z.sim && !z.zaehlt).map((z) => esc(z.name)).join(', ')}. Unten dazuschalten.` : ''}</span></div>`
+    : d.quelle === 'echt' && d.sim_da ? '<div class="hint"><span class="grow">Nur echte Kontodaten. Die Echtgeld-Bots laufen erst seit Mai/Juni, der Kontoauszug reicht bis Anfang August zurück.</span></div>' : ''}
+  ${any ? `<h2>BTC-Chart mit Bot-Oszillator <small>zoombar, ganzer Verlauf</small></h2><div class="card" id="gosz">${SKEL}</div>
+  <h2>Gewinn im Zeitraum <small>realisiert, aufsummiert</small></h2><div class="card" id="gkurve"></div>
+  <h2>Gewinn nach BTC-Kurs <small>bei welchem Kurs verdienen die Bots?</small></h2><div class="card" id="gbtc">${d.btc ? '' : `<div class="empty">BTC-Kerzen gerade nicht ladbar${d.btc_fehler ? ` (${esc(d.btc_fehler)})` : ''}.</div>`}</div>
+  ${d.rng === '1' ? '' : `<h2>Ergebnis je ${d.tage.length > 120 ? 'Woche' : 'Tag'} <small>realisiert</small></h2><div class="card" id="gtage"></div>`}` : ''}
+  <h2>Welche Bots zählen mit? <small>jederzeit umschaltbar</small></h2>
+  <div class="card tight" id="gsel">
+    <p class="lbl" style="margin:10px 0 4px;line-height:1.45">Echtgeld-Bots zählen von selbst mit. Papier-Bots kannst du dazunehmen, zum Beispiel um zu sehen, wie es mit ihnen als Echtgeld-Bot aussähe. Die Zahl je Bot gilt für den gewählten Zeitraum. Das ändert nur diese Anzeige, an den Bots ändert sich nichts.</p>
+    ${echt.length ? `<div class="gsec">Echtgeld</div>${echt.map(gZeile).join('')}` : ''}
+    ${pap.length ? `<div class="gsec">Papier</div>${pap.map(gZeile).join('')}` : ''}
+    ${pap.some((z) => z.zwilling_von && z.zaehlt) ? '<p class="lbl warn" style="margin:6px 0 10px">Ein Zwilling ist die Papierkopie eines Echtgeld-Bots. Zählen beide mit, steckt dieselbe Strategie doppelt in der Summe.</p>' : ''}
+    <div class="err" id="gselerr" role="alert"></div>
+  </div>
+  <h2>So rechnet die Anzeige</h2><div class="card"><div class="q" style="display:block">
+    <b>Echtgeld</b>: aus dem Bitget-Kontoauszug jedes Kontos. Gewinn sind alle Buchungen außer Ein- und Auszahlungen, also Trades, Gebühren, Funding und Liquidationen. Einzahlungen zählen nie als Gewinn. Der Auszug wird alle paar Minuten nachgeladen, deshalb können ganz frische Trades kurz fehlen.<br>
+    <b>Papier</b>: der Verlauf des Papierkontos, ohne offene Positionen.<br>
+    <b>Zusammen</b> = realisiert im Zeitraum + was die offenen Positionen jetzt im Plus oder Minus sind. Danach richtet sich der Satz „verdienen“ oder „verlieren“.<br>
+    <b>Zeiger</b>: Waren die Tage im Mittel deutlich im Plus oder Minus, oder schwankt es nur? Gemessen mit dem t-Wert: Tagesmittel ÷ Streuung × √Tage. Ab ±2 ist das Ergebnis deutlich, zwischen −1 und +1 kann es noch Zufall sein.<br>
+    <b>% vom Einsatz</b> = Kontostand am Anfang des Zeitraums plus Einzahlungen darin. Bots mit gemeinsamem Konto zählen einmal. Ausgeblendete Bots (System) stehen hier nicht. Zuletzt gerechnet ${timeStr(d.now * 1000)}.</div></div>`;
+  const k = box.querySelector('#gkurve'); if (k) gKurve(k, d.kurve, gSimBis(d));
+  const t = box.querySelector('#gtage'); if (t) gTage(t, d.tage, gSimBis(d));
+  const bc = box.querySelector('#gbtc'); if (bc && d.btc) gBtc(bc, d.btc);
+  const oz = box.querySelector('#gosz');
+  if (oz) cachedApi(`/api/gesamt/verlauf?quelle=${d.quelle || 'echt'}`, 60000).then((v) => { if (oz.isConnected) drawBotOszi(oz, v); })
+    .catch((e) => { if (oz.isConnected) oz.innerHTML = `<div class="empty">Verlauf nicht ladbar (${esc(e.message)}).</div>`; });
+  box.querySelectorAll('[data-gsel]').forEach((c) => c.addEventListener('change', () => onToggle(c)));
+}
+// Gewinn nach BTC-Kurs: links BTC-Kurve (Abschnitte gruen/rot = Bots haben in dieser Zeit verdient/verloren),
+// rechts je Preisband der summierte Gewinn der Bots, waehrend BTC dort stand. Eine Achse: BTC-Kurs.
+const kfmt = (v) => (v >= 10000 ? `${nf(v / 1000, v % 1000 ? 1 : 0)}k` : nf(v, 0));
+function gBtc(box, b) {
+  if (!b || !b.kurs || b.kurs.length < 2) { box.innerHTML = '<div class="empty">Noch zu wenig BTC-Daten für diesen Zeitraum.</div>'; return; }
+  const W = 320, H = 220, LX = 196, PX0 = 206, PC = 263, PW = 54;
+  const lo = b.baender[0].lo, hi = b.baender[b.baender.length - 1].hi;
+  const y = (p) => 4 + (1 - (p - lo) / (hi - lo)) * (H - 8);
+  const x = (i) => i / (b.kurs.length - 1) * LX;
+  const eps = 0.01, col = (g) => (g > eps ? '--up' : g < -eps ? '--down' : '--dim');
+  // Farbe je Abschnitt (~40 im Zeitraum, sonst flackert sie stuendlich); gleiche Farben zu einem Pfad zusammenfassen
+  const N = b.kurs.length - 1, per = Math.max(1, Math.ceil(N / 40)), ab = [];
+  for (let a = 1; a <= N; a += per) {
+    const e = Math.min(N, a + per - 1);
+    let g = 0; for (let i = a; i <= e; i++) g += b.kurs[i].g;
+    ab.push({ a, e, g });
+  }
+  const abOf = (i) => ab[Math.min(ab.length - 1, Math.floor((Math.max(1, i) - 1) / per))];
+  let segs = '', cur = null, d = '';
+  for (let i = 1; i < b.kurs.length; i++) {
+    const c = col(abOf(i).g);
+    if (c !== cur) { if (d) segs += `<path d="${d}" fill="none" stroke="var(${cur})" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`; cur = c; d = `M${x(i - 1).toFixed(1)} ${y(b.kurs[i - 1].p).toFixed(1)}`; }
+    d += ` L${x(i).toFixed(1)} ${y(b.kurs[i].p).toFixed(1)}`;
+  }
+  if (d) segs += `<path d="${d}" fill="none" stroke="var(${cur})" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  const m = Math.max(0.01, ...b.baender.map((z) => Math.abs(z.gewinn)));
+  const bars = b.baender.map((z, i) => {
+    const w = Math.abs(z.gewinn) / m * PW, y0 = y(z.hi) + 1, h = Math.max(1, y(z.lo) - y(z.hi) - 2);
+    return z.stunden ? `<rect data-band="${i}" x="${(z.gewinn >= 0 ? PC : PC - w).toFixed(1)}" y="${y0.toFixed(1)}" width="${Math.max(1, w).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="var(${col(z.gewinn)})"/>` : '';
+  }).join('');
+  // Skala: runde Werte (Vielfache der Bandbreite), hoechstens 7 Beschriftungen
+  const ts = [1, 2, 4, 5, 10, 20].map((f) => f * b.step).find((v) => (hi - lo) / v <= 6) || (hi - lo);
+  const ticks = [];
+  for (let v = Math.ceil(lo / ts) * ts; v <= hi + 1e-6; v += ts) ticks.push(v);
+  const yj = y(b.jetzt);
+  box.innerHTML = `<div class="chartwrap"><div class="yaxis gby" style="width:5ch" aria-hidden="true">${ticks.map((v) => `<span style="top:${(y(v) / H * 100).toFixed(1)}%">${kfmt(v, b.step)}</span>`).join('')}</div>
+    <div class="scrub gbtc"><svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="BTC-Kurs und Gewinn der Bots je Preisband">
+      ${ticks.map((v) => `<line x1="0" x2="${W}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line2)" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join('')}
+      <rect x="${PX0 - 4}" y="0" width="${W - PX0 + 4}" height="${H}" fill="var(--bg)" opacity="0.55"/>
+      <line x1="${PC}" x2="${PC}" y1="0" y2="${H}" stroke="var(--dim)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>
+      ${segs}${bars}
+      <line x1="0" x2="${W}" y1="${yj.toFixed(1)}" y2="${yj.toFixed(1)}" stroke="var(--btc)" stroke-width="1" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/></svg>
+      <span class="gbj" style="top:${(yj / H * 100).toFixed(1)}%">BTC jetzt ${nf(b.jetzt, 0)}</span>
+      <i class="sline" hidden></i><i class="sdot" hidden></i><i class="gbsel" hidden></i></div></div>
+    <div class="xaxis gbx"><span>${new Date(b.kurs[0].t * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })}</span><span>BTC-Kurs</span><span>jetzt</span><span class="gbxp">− Bots +</span></div>
+    <div class="gtip lbl" aria-live="polite">Antippen: links Zeitpunkt, rechts Preisband</div>
+    <div class="clegend"><span><i class="lg up"></i>Bots im Plus</span><span><i class="lg down"></i>Bots im Minus</span><span><i class="lgd" style="border-color:var(--btc)"></i>BTC jetzt</span></div>
+    <div class="gbsum">
+      ${b.beste ? `<div>Am meisten verdient bei BTC <b>${kfmt(b.beste.lo, b.step)}–${kfmt(b.beste.hi, b.step)}</b>: <b class="up">${signed(b.beste.gewinn)} USDT</b> <small>in ${b.beste.stunden} Std.</small></div>` : ''}
+      ${b.schlechteste ? `<div>Am meisten verloren bei BTC <b>${kfmt(b.schlechteste.lo, b.step)}–${kfmt(b.schlechteste.hi, b.step)}</b>: <b class="down">${signed(b.schlechteste.gewinn)} USDT</b> <small>in ${b.schlechteste.stunden} Std.</small></div>` : ''}
+    </div>
+    <div class="gfen g2">
+      <div><span class="lbl">Tage, an denen BTC stieg</span><b class="mono ${cls(b.steigt.gewinn)}">${signed(b.steigt.gewinn)}</b><small class="lbl">${b.steigt.tage} Tage</small></div>
+      <div><span class="lbl">Tage, an denen BTC fiel</span><b class="mono ${cls(b.faellt.gewinn)}">${signed(b.faellt.gewinn)}</b><small class="lbl">${b.faellt.tage} Tage</small></div></div>
+    <span class="lbl">Jede Stunde zählt beim BTC-Kurs dieser Stunde. Das zeigt, was war, und ist keine Vorhersage. Wie lange BTC in einem Band stand, siehst du beim Antippen.</span>`;
+  const sc = box.querySelector('.scrub'), sl = sc.querySelector('.sline'), sd = sc.querySelector('.sdot'), sel = sc.querySelector('.gbsel'), tip = box.querySelector('.gtip');
+  const pick = (ev) => {
+    const r = sc.getBoundingClientRect(), pt = ev.touches ? ev.touches[0] : ev;
+    const fx = (pt.clientX - r.left) / r.width * W, fy = (pt.clientY - r.top) / r.height * H;
+    if (fx < PX0 - 4) {
+      const i = Math.max(0, Math.min(b.kurs.length - 1, Math.round(fx / LX * (b.kurs.length - 1)))), k = b.kurs[i], s = abOf(i);
+      sel.hidden = true; sl.hidden = sd.hidden = false;
+      sl.style.left = sd.style.left = `${x(i) / W * 100}%`; sd.style.top = `${y(k.p) / H * 100}%`;
+      const ft = (t) => new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+      tip.innerHTML = `${ft(k.t)} · BTC ${nf(k.p, 0)}<br>Bots von ${ft(b.kurs[s.a - 1].t)} bis ${ft(b.kurs[s.e].t)}: <b class="${cls(s.g)}">${signed(s.g)} USDT</b>`;
+    } else {
+      const p = lo + (1 - (fy - 4) / (H - 8)) * (hi - lo);
+      const z = b.baender.find((q) => p >= q.lo && p < q.hi) || (p < lo ? b.baender[0] : b.baender[b.baender.length - 1]);
+      sl.hidden = sd.hidden = true; sel.hidden = false;
+      sel.style.top = `${y(z.hi) / H * 100}%`; sel.style.height = `${(y(z.lo) - y(z.hi)) / H * 100}%`;
+      tip.innerHTML = `BTC ${kfmt(z.lo, b.step)}–${kfmt(z.hi, b.step)}: ${z.stunden ? `<b class="${cls(z.gewinn)}">${signed(z.gewinn)} USDT</b> in ${z.stunden} Std.${z.stunden ? ` (${signed(z.gewinn / z.stunden * 24)} je Tag)` : ''}` : 'BTC stand dort nie'}`;
+    }
+  };
+  sc.addEventListener('pointermove', pick); sc.addEventListener('pointerdown', pick);
+  sc.addEventListener('pointerleave', () => { sl.hidden = sd.hidden = sel.hidden = true; });
+}
+// BTC-Chart mit Bot-Oszillator: oben BTC-Kerzen (orange, Hintergrund gruen/rot = Bots dort besonders stark im
+// Plus/Minus), unten der Oszillator -100..+100 = (Gewinnstunden - Verluststunden) / (beide) im gewaehlten Fenster,
+// mit USDT gewichtet -- wie ein RSI um die Nulllinie. Zoom: zwei Finger, Mausrad, Knoepfe; Schieben: Maus ziehen,
+// zwei Finger, Pfeile. Ein Finger liest ab. Ansicht und Fenster bleiben beim Neuladen der Seite erhalten.
+const oszState = { view: null, w: null };
+const OSZ_W = [[24, '1 T'], [72, '3 T'], [168, '7 T']];
+function drawBotOszi(box, data) {
+  const R = (data && data.k) || [], simBis = data && data.sim ? data.sim.bis : null;
+  if (R.length < 30) { box.innerHTML = `<div class="empty">${data && data.fehler ? `BTC-Kerzen nicht ladbar (${esc(data.fehler)}).` : 'Noch zu wenig Verlauf für den Oszillator.'}</div>`; return; }
+  const N = R.length;
+  const Wh = OSZ_W.some(([v]) => v === oszState.w) ? oszState.w : (oszState.w = 72);
+  // Oszillator je Stunde ueber Praefixsummen (Gewinne und Verluste getrennt)
+  const P = new Float64Array(N + 1), Q = new Float64Array(N + 1);
+  for (let i = 0; i < N; i++) { const g = R[i][5]; P[i + 1] = P[i] + Math.max(g, 0); Q[i + 1] = Q[i] + Math.max(-g, 0); }
+  const net = (i, w = Wh) => { const j = Math.max(0, i - w + 1); return P[i + 1] - P[j] - (Q[i + 1] - Q[j]); };
+  const osc = (i) => { const j = Math.max(0, i - Wh + 1), G = P[i + 1] - P[j], L = Q[i + 1] - Q[j]; return G + L > 0.005 ? 100 * (G - L) / (G + L) : 0; };
+  // Beste und schlechteste Phasen (Fenster ohne Ueberschneidung) zum Anspringen
+  const phasen = (sign) => {
+    const idx = [...Array(N).keys()].filter((i) => i >= Wh - 1 || i === N - 1).sort((p, q) => sign * (net(q) - net(p)));
+    const out = [];
+    for (const i of idx) {
+      if (out.length >= 3) break;
+      if (sign * net(i) <= 0) break;
+      if (out.some((o) => Math.abs(o.i - i) < Wh)) continue;
+      out.push({ i, v: net(i) });
+    }
+    return out;
+  };
+  const best = phasen(1), worst = phasen(-1);
+  const W = 360, X0 = 4, X1 = 312, PY0 = 8, PY1 = 150, OY0 = 166, OY1 = 236, H = 252, MAXC = 110, MINH = 24;
+  const dd = (t) => new Date(t * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+  const dt = (t) => new Date(t * 1000).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const wl = OSZ_W.find(([v]) => v === Wh)[1];
+  box.innerHTML = `<div class="info oinfo"></div><svg class="viz oviz" viewBox="0 0 ${W} ${H}" role="img" aria-label="BTC-Kurs mit Bot-Oszillator"></svg>
+    <div class="seg ozs" style="justify-content:space-between">
+      <button data-oz="out" aria-label="Rauszoomen">−</button><button data-oz="in" aria-label="Reinzoomen">+</button>
+      <button data-oz="left" aria-label="Weiter zurück">◀</button><button data-oz="right" aria-label="Weiter vor">▶</button>
+      <button data-oz="168">1W</button><button data-oz="720">1M</button><button data-oz="2160">3M</button><button data-oz="all">Alles</button></div>
+    <div class="row2"><span class="lbl">Oszillator-Fenster</span><div class="seg sm" role="group" aria-label="Fenster">${OSZ_W.map(([v, l]) => `<button type="button" data-ow="${v}" class="${v === Wh ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="ophasen">${best.length ? `<span class="lbl">Beste Phasen (${wl})</span><div class="ochips">${best.map((p) => `<button type="button" class="chip up" data-oj="${p.i}">${dd(R[Math.max(0, p.i - Wh + 1)][0])}–${dd(R[p.i][0] + 3600)} ${signed(p.v, 0)}</button>`).join('')}</div>` : ''}
+      ${worst.length ? `<span class="lbl">Schlechteste Phasen (${wl})</span><div class="ochips">${worst.map((p) => `<button type="button" class="chip down" data-oj="${p.i}">${dd(R[Math.max(0, p.i - Wh + 1)][0])}–${dd(R[p.i][0] + 3600)} ${signed(p.v, 0)}</button>`).join('')}</div>` : ''}</div>
+    <div class="lbl">Zwei Finger oder Mausrad: zoomen · Maus ziehen, zwei Finger oder ◀ ▶: in die Vergangenheit · ein Finger: ablesen<br>
+      <b>Oszillator</b>: +100 = im Fenster nur Gewinne, −100 = nur Verluste, 0 = beides gleich groß (in USDT). Über +50 bzw. unter −50 ist der BTC-Bereich grün bzw. rot hinterlegt.</div>`;
+  const svg = box.querySelector('svg'), info = box.querySelector('.oinfo');
+  // Ansicht = Stunden-Indizes [a, b]; gemerkt als Zeiten, damit neue Stunden die Ansicht nicht verschieben
+  const idxOf = (t) => { let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (R[m][0] <= t) lo = m; else hi = m - 1; } return lo; };
+  let a, b;
+  if (oszState.view) { a = idxOf(oszState.view[0]); b = oszState.view[2] ? N - 1 : idxOf(oszState.view[1]); } else { b = N - 1; a = Math.max(0, N - 720); }
+  let raf = 0;
+  const queue = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
+  const setView = (na, nb) => {
+    const span = Math.max(MINH - 1, Math.min(N - 1, nb - na));
+    na = Math.max(0, Math.min(N - 1 - span, na));
+    a = Math.round(na); b = Math.round(na + span);
+    oszState.view = [R[a][0], R[b][0], b === N - 1];
+    queue();
+  };
+  let C = [], K = 1;
+  const kl = (k) => (k % 24 === 0 ? `${k / 24} T` : `${k} h`);
+  const rest = () => {
+    const last = C[C.length - 1], wann = b === N - 1 ? 'jetzt' : `am ${dd(R[b][0])}`;
+    info.innerHTML = `<span>${dd(R[a][0])} – ${b === N - 1 ? 'jetzt' : dd(R[b][0])} · Kerze ${kl(K)} · Fenster ${wl}</span>
+      <span>Oszillator ${wann} <b class="${cls(last.o)}">${signed(last.o, 0)}</b> · Bots letzte ${wl} <b class="${cls(last.n)}">${signed(last.n)} USDT</b></span>`;
+  };
+  const xOf = (i) => X0 + (i + 0.5) / C.length * (X1 - X0);
+  function draw() {
+    // Kerzenlaenge: runde Stundenzahl, so dass hoechstens MAXC Kerzen sichtbar sind
+    K = [1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168].find((k) => (b - a + 1) / k <= MAXC) || 168;
+    C = [];
+    for (let g = Math.floor(a / K) * K; g <= b; g += K) {
+      const s = Math.max(g, a), e = Math.min(g + K, b + 1) - 1;
+      if (e < s) continue;
+      let h = -Infinity, l = Infinity, gs = 0;
+      for (let i = s; i <= e; i++) { h = Math.max(h, R[i][2]); l = Math.min(l, R[i][3]); gs += R[i][5]; }
+      C.push({ t: R[s][0], o: osc(e), n: net(e), op: R[s][1], h, l, c: R[e][4], g: gs, e });
+    }
+    const lo0 = Math.min(...C.map((k) => k.l)), hi0 = Math.max(...C.map((k) => k.h)), pad = (hi0 - lo0) * 0.06 || hi0 * 0.01;
+    const lo = lo0 - pad, hi = hi0 + pad;
+    const y = (v) => PY0 + (1 - (v - lo) / (hi - lo)) * (PY1 - PY0);
+    const yo = (v) => OY0 + (1 - (v + 100) / 200) * (OY1 - OY0);
+    const cw = (X1 - X0) / C.length, bw = Math.max(1, cw * 0.62);
+    let s = '';
+    // Hintergrund: Bots besonders stark im Plus/Minus
+    C.forEach((k, i) => { if (Math.abs(k.o) >= 50) s += `<rect x="${(X0 + i * cw).toFixed(2)}" y="${PY0}" width="${(cw + 0.3).toFixed(2)}" height="${PY1 - PY0}" fill="var(${k.o > 0 ? '--up' : '--down'})" opacity="${(0.07 + 0.1 * (Math.abs(k.o) - 50) / 50).toFixed(3)}"/>`; });
+    // Preisskala
+    const st = [1, 2, 2.5, 5, 10].map((m) => m * 10 ** Math.floor(Math.log10((hi - lo) / 3))).find((v) => (hi - lo) / v <= 4);
+    for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) s += `<line x1="${X0}" x2="${X1}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line2)"/><text x="${X1 + 4}" y="${(y(v) + 3).toFixed(1)}" class="ax">${kfmt(v)}</text>`;
+    // BTC-Kerzen in BTC-Orange: steigend hohl, fallend gefuellt
+    C.forEach((k, i) => {
+      const x = xOf(i), yt = y(Math.max(k.op, k.c)), yb = y(Math.min(k.op, k.c)), up = k.c >= k.op;
+      s += `<line x1="${x.toFixed(2)}" x2="${x.toFixed(2)}" y1="${y(k.h).toFixed(1)}" y2="${y(k.l).toFixed(1)}" stroke="var(--btc)" stroke-width="1"/>`;
+      s += `<rect x="${(x - bw / 2).toFixed(2)}" y="${yt.toFixed(1)}" width="${bw.toFixed(2)}" height="${Math.max(0.8, yb - yt).toFixed(1)}" fill="${up ? 'var(--card)' : 'var(--btc)'}" stroke="var(--btc)" stroke-width="${bw > 3 ? 1 : 0}"/>`;
+    });
+    // Oszillator
+    const cid = 'oz' + Math.random().toString(36).slice(2, 7), y0 = yo(0);
+    s += `<defs><clipPath id="${cid}a"><rect x="0" y="${OY0}" width="${W}" height="${(y0 - OY0).toFixed(1)}"/></clipPath><clipPath id="${cid}b"><rect x="0" y="${y0.toFixed(1)}" width="${W}" height="${(OY1 - y0).toFixed(1)}"/></clipPath></defs>`;
+    s += `<rect x="${X0}" y="${OY0}" width="${X1 - X0}" height="${OY1 - OY0}" fill="var(--bg)" opacity="0.6"/>`;
+    [[100, '+100'], [50, '+50'], [0, '0'], [-50, '−50'], [-100, '−100']].forEach(([v, l]) => {
+      s += `<line x1="${X0}" x2="${X1}" y1="${yo(v).toFixed(1)}" y2="${yo(v).toFixed(1)}" stroke="var(${v === 0 ? '--dim' : '--line'})" ${Math.abs(v) === 50 ? 'stroke-dasharray="3 3"' : ''}/>`;
+      if (v % 100 === 0 || Math.abs(v) === 50) s += `<text x="${X1 + 4}" y="${(yo(v) + 3).toFixed(1)}" class="ax">${l}</text>`;
+    });
+    const line = C.map((k, i) => `${i ? 'L' : 'M'}${xOf(i).toFixed(2)} ${yo(k.o).toFixed(1)}`).join(' ');
+    const area = `${line} L${xOf(C.length - 1).toFixed(2)} ${y0.toFixed(1)} L${xOf(0).toFixed(2)} ${y0.toFixed(1)} Z`;
+    s += `<path d="${area}" fill="var(--up)" opacity="0.22" clip-path="url(#${cid}a)"/><path d="${area}" fill="var(--down)" opacity="0.22" clip-path="url(#${cid}b)"/>
+      <path d="${line}" fill="none" stroke="var(--up)" stroke-width="1.6" stroke-linejoin="round" clip-path="url(#${cid}a)"/>
+      <path d="${line}" fill="none" stroke="var(--down)" stroke-width="1.6" stroke-linejoin="round" clip-path="url(#${cid}b)"/>
+      <text x="${X0 + 3}" y="${OY0 + 9}" class="ax">Bot-Oszillator ${wl}</text><text x="${X0 + 3}" y="${PY0 + 9}" class="ax" style="fill:var(--btc)">BTC</text>`;
+    // Simulierter Teil: graues Band ueber dem Chart, gestrichelte Linie am Umschaltpunkt
+    if (simBis && C[0].t < simBis) {
+      const j = C.findIndex((k) => k.t >= simBis), xe = j < 0 ? X1 : X0 + j * cw;
+      s += `<rect x="${X0}" y="0" width="${(xe - X0).toFixed(1)}" height="5" rx="2" fill="var(--muted)" opacity="0.55"/>`;
+      if (j > 0) s += `<line x1="${xe.toFixed(1)}" x2="${xe.toFixed(1)}" y1="0" y2="${OY1}" stroke="var(--muted)" stroke-dasharray="2 3"/>`;
+      if (xe - X0 > 70) s += `<text x="${(xe - 3).toFixed(1)}" y="${PY0 + 9}" class="ax" text-anchor="end">simuliert</text>`;
+      if (j > 0 && X1 - xe > 24) s += `<text x="${(xe + 3).toFixed(1)}" y="${PY0 + 9}" class="ax">echt</text>`;
+    }
+    // Zeitachse
+    const nt = 4;
+    for (let j = 0; j < nt; j++) { const i = Math.round(j / (nt - 1) * (C.length - 1)); s += `<text x="${xOf(i).toFixed(1)}" y="${H - 2}" class="ax" text-anchor="${j === 0 ? 'start' : j === nt - 1 ? 'end' : 'middle'}">${j === nt - 1 && b === N - 1 ? 'jetzt' : dd(C[i].t)}</text>`; }
+    s += '<line class="ovl" x1="0" x2="0" y1="' + PY0 + '" y2="' + OY1 + '" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>';
+    svg.innerHTML = s;
+    rest();
+  }
+  const svgX = (ev) => { const r = svg.getBoundingClientRect(); return (ev.clientX - r.left) / r.width * W; };
+  const frac = (px) => Math.max(0, Math.min(1, (px - X0) / (X1 - X0)));
+  const pick = (px) => {
+    const i = Math.max(0, Math.min(C.length - 1, Math.floor(frac(px) * C.length))), k = C[i], vl = svg.querySelector('.ovl');
+    vl.setAttribute('x1', xOf(i)); vl.setAttribute('x2', xOf(i)); vl.setAttribute('visibility', 'visible');
+    info.innerHTML = `<span>${dt(k.t)}${K > 1 ? ` · Kerze ${kl(K)}` : ''}${simBis && k.t < simBis ? ' · <b>simuliert</b>' : ''} · BTC <b style="color:var(--btc)">${nf(k.c, 0)}</b></span>
+      <span>Oszillator <b class="${cls(k.o)}">${signed(k.o, 0)}</b> · Bots letzte ${wl} <b class="${cls(k.n)}">${signed(k.n)}</b> · in dieser Kerze <b class="${cls(k.g)}">${signed(k.g)}</b> USDT</span>`;
+  };
+  const unpick = () => { const vl = svg.querySelector('.ovl'); if (vl) vl.setAttribute('visibility', 'hidden'); rest(); };
+  const zoomAt = (f, px) => {
+    const span = b - a, at = a + frac(px) * span, ns = Math.max(MINH - 1, Math.min(N - 1, span * f));
+    setView(at - frac(px) * ns, at - frac(px) * ns + ns);
+  };
+  const PT = new Map();
+  let g0 = null, drag = null;
+  const two = () => { const [p, q] = [...PT.values()]; return { d: Math.max(10, Math.abs(p.x - q.x)), m: (p.x + q.x) / 2 }; };
+  svg.addEventListener('pointerdown', (e) => {
+    PT.set(e.pointerId, { x: svgX(e) });
+    try { svg.setPointerCapture(e.pointerId); } catch (_) { /* Zeiger schon weg */ }
+    if (PT.size === 2) { unpick(); const s0 = two(); g0 = { ...s0, a, b, at: a + frac(s0.m) * (b - a) }; scrubbing = true; }
+    else if (PT.size === 1 && e.pointerType === 'mouse') { drag = { x: svgX(e), a, b }; svg.style.cursor = 'grabbing'; }
+    else if (PT.size === 1) { scrubbing = true; pick(svgX(e)); }
+  });
+  svg.addEventListener('pointermove', (e) => {
+    if (PT.has(e.pointerId)) PT.get(e.pointerId).x = svgX(e);
+    if (PT.size >= 2 && g0) {
+      const s1 = two(), ns = Math.max(MINH - 1, Math.min(N - 1, (g0.b - g0.a) * g0.d / s1.d)), na = g0.at - frac(s1.m) * ns;
+      setView(na, na + ns);
+    } else if (drag) {
+      const dx = (svgX(e) - drag.x) / (X1 - X0) * (drag.b - drag.a);
+      setView(drag.a - dx, drag.b - dx);
+    } else if (PT.size === 1 || e.pointerType === 'mouse') pick(svgX(e));
+  });
+  const up = (e) => {
+    PT.delete(e.pointerId);
+    if (PT.size < 2) g0 = null;
+    if (!PT.size) { drag = null; scrubbing = false; svg.style.cursor = ''; unpick(); }
+  };
+  svg.addEventListener('pointerup', up);
+  svg.addEventListener('pointercancel', up);
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !drag) unpick(); });
+  svg.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  svg.addEventListener('gesturestart', (e) => e.preventDefault());
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) { const d = (e.shiftKey ? e.deltaY : e.deltaX) / 300 * (b - a); setView(a + d, b + d); }
+    else zoomAt(e.deltaY > 0 ? 1.15 : 1 / 1.15, svgX(e));
+  }, { passive: false });
+  box.querySelectorAll('[data-oz]').forEach((btn) => btn.addEventListener('click', () => {
+    const z = btn.dataset.oz, span = b - a;
+    if (z === 'in') zoomAt(1 / 1.6, (X0 + X1) / 2);
+    else if (z === 'out') zoomAt(1.6, (X0 + X1) / 2);
+    else if (z === 'left') setView(a - span * 0.5, b - span * 0.5);
+    else if (z === 'right') setView(a + span * 0.5, b + span * 0.5);
+    else if (z === 'all') setView(0, N - 1);
+    else setView(N - 1 - Number(z), N - 1);
+  }));
+  box.querySelectorAll('[data-ow]').forEach((btn) => btn.addEventListener('click', () => { oszState.w = Number(btn.dataset.ow); drawBotOszi(box, data); }));
+  box.querySelectorAll('[data-oj]').forEach((btn) => btn.addEventListener('click', () => {
+    const i = Number(btn.dataset.oj), s0 = Math.max(0, i - Wh + 1), m = Math.max(Wh, 48);   // Phase mit etwas Rand davor und danach
+    setView(s0 - m, i + m);
+  }));
+  draw();
+}

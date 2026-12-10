@@ -591,6 +591,7 @@ function viewHome() {
   <div id="actbox"></div>
   ${showSince() ? `<div id="sincebox">${SKEL}</div>` : ''}
   ${alertBar()}
+  <div id="gesamtbox"></div>
   <div class="card" id="capcard">
     <span class="lbl">Gesamtkapital (alle Konten, inkl. offener Positionen)</span>
     <span class="big" data-k="eq">${nf(t.equity)} <small>USDT</small></span>
@@ -848,6 +849,33 @@ function loadFlow(id, draw) {
     draw(el, d);
     if (d.laedt || !d.ts) { delete apiCache['/api/flow']; setTimeout(() => { if (document.getElementById(id)) loadFlow(id, draw); }, 15000); }
   }).catch(() => {});
+}
+
+// Gewinn-Anzeige: verdienen die Bots zusammen Geld? (Echtgeld + gewaehlte Papier-Bots)
+const G_RNG = [['1', 'Heute'], ['7', '7 T'], ['30', '30 T'], ['90', '90 T'], ['from:2026-01-01', 'Ab 1.1.'], ['alles', 'Alles']];
+const gRng = () => (G_RNG.some(([v]) => v === pref.grng) ? pref.grng : 'from:2026-01-01');
+// Datenquelle: 'sim' = heutige Bots ab 01.01.2026 simuliert, ab dem Umschaltpunkt echte Kontodaten; 'echt' = nur echt
+const G_Q = [['sim', 'Heutige Bots ab 1.1.'], ['echt', 'Nur echte Daten']];
+const gQ = () => (pref.gq === 'echt' ? 'echt' : 'sim');
+function viewGesamt() {
+  const btns = G_RNG.map(([v, l]) => `<button type="button" data-grng="${v}" class="${gRng() === v ? 'on' : ''}">${l}</button>`).join('');
+  const qb = G_Q.map(([v, l]) => `<button type="button" data-gq="${v}" class="${gQ() === v ? 'on' : ''}">${l}</button>`).join('');
+  return `${header('Gewinn-Anzeige', 'Verdienen deine Bots zusammen Geld?', true)}
+  <div class="ctrls"><div class="seg sm" role="group" aria-label="Zeitraum">${pref.from ? calBtn() : btns + calBtn()}</div></div>
+  <div class="ctrls"><div class="seg sm" role="group" aria-label="Datenquelle">${qb}</div></div>
+  <div id="gesamt" style="display:flex;flex-direction:column;gap:14px"><div class="card">${SKEL}</div></div>`;
+}
+async function gesamtToggle(c) {
+  const err = document.getElementById('gselerr');
+  c.disabled = true;
+  try {
+    await api('/api/gesamt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: c.dataset.gsel, an: c.checked }) });
+    Object.keys(apiCache).filter((k) => k.startsWith('/api/gesamt')).forEach((k) => delete apiCache[k]);
+    render();
+  } catch (e) {
+    c.checked = !c.checked; c.disabled = false;
+    if (err) err.textContent = `Nicht gespeichert (${e.message}).`;
+  }
 }
 
 function viewBaro() {
@@ -1467,7 +1495,7 @@ async function render() {
   if (!state) return;
   const r = route();
   tabs.hidden = false;
-  const tab = { bot: 'home', trade: 'home', kpi: 'home', barometer: 'home', geldfluss: 'home', zonen: 'auswertung' }[r.name] || r.name;
+  const tab = { bot: 'home', trade: 'home', kpi: 'home', barometer: 'home', geldfluss: 'home', gesamt: 'home', zonen: 'auswertung' }[r.name] || r.name;
   for (const a of tabs.querySelectorAll('a')) a.classList.toggle('on', a.dataset.tab === tab);
   const badge = document.getElementById('badge');
   const crit = groupAlerts(liveAlerts().filter((a) => a.level !== 'info')).length;
@@ -1476,7 +1504,7 @@ async function render() {
   const html = r.name === 'bot' ? viewBot(r.arg) : r.name === 'trade' ? viewTrade(r.arg) : r.name === 'alarme' ? viewAlerts()
     : r.name === 'auswertung' ? viewStats() : r.name === 'system' ? viewSystem() : r.name === 'zonen' ? viewZones()
       : r.name === 'positionen' ? viewPositions() : r.name === 'kpi' ? viewKpi(r.arg, r.arg2)
-        : r.name === 'barometer' ? viewBaro() : r.name === 'geldfluss' ? viewFlow() : viewHome();
+        : r.name === 'barometer' ? viewBaro() : r.name === 'geldfluss' ? viewFlow() : r.name === 'gesamt' ? viewGesamt() : viewHome();
   app.innerHTML = html;
   updateMinibar();
   flashChanges();
@@ -1491,6 +1519,8 @@ async function render() {
     inp.addEventListener('click', () => { try { inp.showPicker(); } catch (e) { /* nicht unterstuetzt */ } });
   });
   app.querySelectorAll('[data-fromclear]').forEach((b) => b.addEventListener('click', () => setFrom(null)));
+  app.querySelectorAll('[data-grng]').forEach((b) => b.addEventListener('click', () => { pref.grng = b.dataset.grng; savePref(); render(); }));
+  app.querySelectorAll('[data-gq]').forEach((b) => b.addEventListener('click', () => { pref.gq = b.dataset.gq; savePref(); render(); }));
   app.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { ui.mode = b.dataset.mode; render(); }));
   app.querySelectorAll('[data-sort]').forEach((b) => b.addEventListener('click', () => { pref.sort = b.dataset.sort; savePref(); render(); }));
   app.querySelectorAll('[data-atab]').forEach((b) => b.addEventListener('click', () => { pref.atab = b.dataset.atab; savePref(); render(); }));
@@ -1519,6 +1549,7 @@ async function render() {
         app.querySelectorAll('[data-act]').forEach((s) => { s.innerHTML = actPill(a, s.dataset.act); });
       }).catch(() => {});
       cachedApi('/api/barometer', 120000).then((d) => { const bx = document.getElementById('barobox'); if (bx) drawBaroCard(bx, d); }).catch(() => {});
+      cachedApi(`/api/gesamt?range=30&quelle=${gQ()}${fromQ()}`, 60000).then((d) => { const gx = document.getElementById('gesamtbox'); if (gx) drawGesamtCard(gx, d); }).catch(() => {});
       loadFlow('flowbox', drawFlowCard);
       const sbx = document.getElementById('sincebox');
       if (sbx) cachedApi(`/api/since?ts=${sinceTs}`, 60000).then((d) => { if (sbx.isConnected) drawSince(sbx, d); }).catch(() => sbx.remove());
@@ -1529,6 +1560,10 @@ async function render() {
       const ex = { trades, transfers, open };
       const el = document.getElementById('homechart'); if (el) { el.innerHTML = chartWithSummary(pts, ex); bindScrub(el, pts, ex); }
       (race?.bots || []).forEach((s) => { const sp = app.querySelector(`[data-spark="${CSS.escape(s.name)}"]`); if (sp) sp.innerHTML = sparkSvg(s.v); });
+    } else if (r.name === 'gesamt') {
+      const el = document.getElementById('gesamt');
+      const d = await cachedApi(`/api/gesamt?range=${gRng()}&quelle=${gQ()}${fromQ()}`, 60000).catch((e) => { if (el) el.innerHTML = `<div class="card"><div class="empty">Nicht ladbar (${esc(e.message)}).</div></div>`; return null; });
+      if (d && el?.isConnected) drawGesamt(el, d, gesamtToggle);
     } else if (r.name === 'geldfluss') {
       loadFlow('flowpage', drawFlowPage);
     } else if (r.name === 'barometer') {

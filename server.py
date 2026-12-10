@@ -35,6 +35,7 @@ import renko
 import activity
 import barometer
 import einstellungen
+import gesamt
 import notaus
 import push
 import zonen
@@ -47,6 +48,9 @@ DB_PATH = os.path.join(DATA, 'cockpit.db')
 GOAL_PATH = os.path.join(DATA, 'goal.json')
 BOTS_PATH = os.path.join(DATA, 'bots.json')
 SEEN_PATH = os.path.join(DATA, 'seen.json')
+GESAMT_PATH = os.path.join(DATA, 'gesamt.json')   # welche Bots in der Gesamtanzeige mitzaehlen
+SIM_PATH = os.path.join(DATA, 'sim_2026.json')        # Simulation 'heutige Bots ab 01.01.2026' (vom Desktop)
+BTC1H_PATH = os.path.join(DATA, 'btc_1h.json')     # oeffentliche BTC-Stundenkerzen fuer "Gewinn nach BTC-Kurs"
 SCEN_PATH = os.path.join(DATA, 'szenario_kurse.json')   # Tageskerzen fuer die historischen Worst-Case-Szenarien
 PRODUCT = 'USDT-FUTURES'
 # Alarme, die bei ausgeblendeten Bots trotzdem gemeldet werden (falls in der App eingeschaltet)
@@ -1717,6 +1721,8 @@ class App:
         self.market_cache, self.market_lock = {}, threading.Lock()
         self.zones_cache, self.zones_busy = {'ts': 0, 'coins': []}, threading.Lock()
         self.baro_cache, self.baro_lock = {'ts': 0, 'data': None}, threading.Lock()
+        self.gesamt_cache, self.gesamt_lock = {}, threading.Lock()
+        self.btc_lock, self.btc_kerzen, self.btc_ts = threading.Lock(), None, 0
         self.fng_cache = {'ok': 0, 'try': 0, 'data': None}
         self.scen_busy, self.scen_built = threading.Lock(), (None, None)
         self.flow_busy, self.flow_cache = threading.Lock(), {'ts': 0, 'etf_ts': 0, 'data': None}
@@ -2129,6 +2135,154 @@ class App:
             if ready:
                 self.baro_cache = {'ts': now, 'data': out}
             return out
+
+    def gesamt_konten(self, quelle='echt'):
+        """Je Konto einmal (gemeinsamer API-Schluessel = ein Konto): Gewinnverlauf, offenes Ergebnis jetzt und ob es
+        in der Gesamtanzeige mitzaehlt. Alle angezeigten Bots, auch die nicht mitzaehlenden (fuer die Auswahl).
+        quelle 'sim': Bots mit Simulation (data/sim_2026.json) bekommen bis zum Umschaltpunkt die Simulation, danach echt."""
+        sim = gesamt.lade_sim(SIM_PATH) if quelle == 'sim' else None
+        st = self.poller.snapshot()
+        items = {x['name']: x for x in st.get('bots', [])}
+        auswahl = gesamt.lade_auswahl(GESAMT_PATH)
+        groups = {}
+        for b in self.bots:
+            fp = b.get('pfp') if b.get('paper') else b['fp']
+            if fp:
+                groups.setdefault(fp, []).append(b)
+        konten = []
+        for fp, members in groups.items():
+            b, paper = members[0], bool(members[0].get('paper'))
+            names = [m['name'] for m in members]
+            with self.store.lock:
+                if paper:
+                    rows = self.store.db.execute('SELECT ts, realized FROM rsnaps WHERE fp=? ORDER BY ts', (fp,)).fetchall()
+                else:
+                    rows = self.store.db.execute('SELECT ts, balance, amount, fee, btype FROM bills WHERE fp=? '
+                                                 'ORDER BY ts, bid', (fp,)).fetchall()
+            pts = gesamt.punkte_papier(rows) if paper else gesamt.punkte_echt(rows, is_transfer)
+            item = items.get(b['name']) or {}
+            sb = next((sim['bots'][n] for n in names if sim and n in sim['bots']), None)
+            faktor, offen = None, item.get('upnl') or 0.0
+            if sb:
+                pts, faktor = gesamt.mit_sim(pts, sb, sim['ab'], sim['bis'])
+                offen *= faktor   # offenes Ergebnis im selben Massstab wie das simulierte Kapital
+            konten.append({'name': ' + '.join(names), 'namen': names, 'paper': paper, 'zwilling_von': b.get('twin_of'),
+                           'zaehlt': any(gesamt.zaehlt(n, paper, auswahl) for n in names), 'pts': pts,
+                           'offen': offen, 'kapital': item.get('equity'),
+                           'sim': {'start': gesamt.START_SIM, 'faktor': round(faktor, 3), 'ende': sb['ende'], 'dd': sb['dd'], 'trades': sb['trades'],
+                                   'info': sb['info']} if sb else None})
+        return konten
+
+    def sim_info(self, konten):
+        """Kennzeichnung fuer die App: welcher Zeitraum simuliert ist und mit welchen Bots."""
+        sim = gesamt.lade_sim(SIM_PATH)
+        mit = [k['name'] for k in konten if k['zaehlt'] and k.get('sim')]
+        if not sim or not mit:
+            return None
+        return {'ab': sim['ab'], 'bis': sim['bis'], 'erstellt': sim['erstellt'], 'bots': mit, 'start': gesamt.START_SIM}
+
+    def gesamt(self, rng, quelle='echt'):
+        """Gesamtanzeige: verdienen die mitzaehlenden Bots zusammen Geld? Hoechstens einmal pro Minute neu gerechnet."""
+        with self.gesamt_lock:
+            now = time.time()
+            c = self.gesamt_cache.get((rng, quelle))
+            if c and now - c[0] < 60:
+                return c[1]
+            tz = timezone(timedelta(hours=self.cfg['timezone_offset_hours']))
+            konten = self.gesamt_konten(quelle)
+            out = gesamt.berechne(konten, rng, now, tz)
+            out['fenster'] = gesamt.fenster(konten, now, tz)
+            try:
+                out['btc'] = gesamt.btc_profil(konten, self.btc_stunden(out['since']), out['since'], now, out['tage'])
+            except Exception as e:   # ohne BTC-Kerzen bleibt der Rest der Anzeige
+                log.warning('BTC-Kerzen fuer die Gewinn-Anzeige nicht ladbar: %s', e)
+                out['btc'], out['btc_fehler'] = None, f'{type(e).__name__}: {str(e)[:120]}'
+
+            out['vorlaeufig'] = self.poller.polls == 0   # direkt nach dem Start fehlt noch das offene Ergebnis
+            out['quelle'], out['sim'] = quelle, self.sim_info(konten) if quelle == 'sim' else None
+            out['sim_da'] = gesamt.lade_sim(SIM_PATH) is not None
+            for z in out['konten']:
+                k = next((x for x in konten if x['name'] == z['name']), None)
+                z['sim'] = k.get('sim') if k else None
+                if z['sim'] and z.get('seit') and z['seit'] - out['since'] < 86400:
+                    z['seit'] = None   # Simulation beginnt 01.01. 00:00 UTC, also kurz nach Mitternacht Ortszeit: kein 'erst seit'
+            if not out['vorlaeufig']:
+                self.gesamt_cache[(rng, quelle)] = (now, out)
+            return out
+
+    def btc_stunden(self, since_s):
+        """Oeffentliche BTC-1h-Kerzen ab since_s als [(open_s, open, high, low, close)]. Dauerhaft in data/btc_1h.json; geholt wird
+        nur, was fehlt (vorne aeltere Stunden, hinten neue), die letzten Stunden hoechstens einmal pro Minute."""
+        H, now = 3600, int(time.time())
+        start = max(int(since_s), now - 10 * 365 * 86400) // H * H   # praktisch unbegrenzt: ab dem ersten Kontowert
+        with self.btc_lock:
+            k = self.btc_kerzen
+            if k is None:
+                try:
+                    with open(BTC1H_PATH, encoding='utf-8') as f:
+                        k = {int(r[0]): tuple(r[1:5]) for r in json.load(f) if len(r) == 5}
+                except (OSError, ValueError, TypeError):
+                    k = {}
+                self.btc_kerzen = k
+            ex, neu = self.public_client(), False
+
+            def hole(a, b):
+                nonlocal neu
+                t = a
+                while t < b:
+                    rows = ex.fetch_ohlcv('BTC/USDT:USDT', '1h', t * 1000, 200, {'until': min(b, t + 200 * H) * 1000})
+                    for r in rows:
+                        k[int(r[0]) // 1000] = (r[1], r[2], r[3], r[4])
+                    neu = neu or bool(rows)
+                    t += 200 * H
+
+            have = sorted(k)
+            if not have or start < have[0]:
+                hole(start, have[0] if have else now + H)
+                have = sorted(k)
+            if now - self.btc_ts > 60:
+                hole(max(have[-1] - H, start), now + H)   # laufende Stunde neu, neue Stunden dazu
+                self.btc_ts = now
+            if neu:
+                tmp = BTC1H_PATH + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump([[t, *v] for t, v in sorted(k.items())], f, separators=(',', ':'))
+                os.replace(tmp, BTC1H_PATH)
+            return [(t, *k[t]) for t in sorted(k) if t >= start]
+
+    def gesamt_verlauf(self, quelle='echt'):
+        """BTC-Stunden mit Gewinn der mitzaehlenden Bots ueber den ganzen Verlauf (zoombarer Chart). Einmal pro Minute."""
+        with self.gesamt_lock:
+            now = time.time()
+            c = self.gesamt_cache.get(('verlauf', quelle))
+            if c and now - c[0] < 60:
+                return c[1]
+            konten = self.gesamt_konten(quelle)
+            pts = [k for k in konten if k['zaehlt'] and k['pts']]
+            erster = min((k['pts'][0][0] for k in pts), default=now - 86400)
+            try:
+                rows = gesamt.verlauf(konten, self.btc_stunden(erster), now)
+                out = {'k': rows, 'now': int(now), 'sim': self.sim_info(konten) if quelle == 'sim' else None}
+            except Exception as e:
+                log.warning('Verlauf fuer den Bot-Oszillator nicht ladbar: %s', e)
+                out = {'k': [], 'fehler': f'{type(e).__name__}: {str(e)[:120]}', 'now': int(now)}
+            if self.poller.polls > 0 and 'fehler' not in out:
+                self.gesamt_cache[('verlauf', quelle)] = (now, out)
+            return out
+
+    def gesamt_setzen(self, name, an):
+        """Bot in der Gesamtanzeige mitzaehlen oder nicht (nur Anzeige, an den Bots aendert sich nichts)."""
+        b = next((x for x in self.bots if x['name'] == name), None)
+        if not b:
+            raise ValueError('unbekannter Bot')
+        with self.gesamt_lock:
+            auswahl = gesamt.lade_auswahl(GESAMT_PATH)
+            if b.get('paper'):
+                (auswahl['papier'].add if an else auswahl['papier'].discard)(name)
+            else:
+                (auswahl['ohne'].discard if an else auswahl['ohne'].add)(name)
+            gesamt.speichere_auswahl(GESAMT_PATH, auswahl)
+            self.gesamt_cache = {}
 
     def report_html(self, bot):
         b = next((x for x in self.bots if x['name'] == bot), None)
@@ -2651,6 +2805,13 @@ def make_handler(app):
             # globales Startdatum der App (?from=JJJJ-MM-TT) hat Vorrang vor dem Zeitraum
             frm = q.get('from', '')
             rng = (lambda d: f'from:{frm}' if len(frm) == 10 and frm[4] == '-' and frm[7] == '-' else q.get('range', d))
+            if url.path == '/api/gesamt/verlauf':
+                return self.send_json(app.gesamt_verlauf('sim' if q.get('quelle') == 'sim' else 'echt'))
+            if url.path == '/api/gesamt':
+                r = rng('30')
+                if r not in ('1', '7', '30', '90', 'alles') and not r.startswith('from:'):
+                    r = '30'
+                return self.send_json(app.gesamt(r, 'sim' if q.get('quelle') == 'sim' else 'echt'))
             if url.path == '/api/equity':
                 return self.send_json(app.equity(q.get('bot'), rng('1W'), q.get('mode', 'gewinn')))
             if url.path == '/api/open':
@@ -2772,6 +2933,8 @@ def make_handler(app):
                 return self.post_notaus(path)
             if path == '/api/einstellung':
                 return self.post_einstellung()
+            if path == '/api/gesamt':
+                return self.post_gesamt()
             if path.startswith('/api/push/'):
                 return self.post_push(path)
             if path != '/api/login':
@@ -2816,6 +2979,17 @@ def make_handler(app):
                 if not isinstance(hidden, list) or len(hidden) > 500:
                     raise ValueError
                 app.poller.set_visibility([str(h) for h in hidden], bool(body.get('crit_hidden', False)))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.send_json({'error': 'ungültig'}, 400)
+            self.send_json({'ok': True})
+
+        def post_gesamt(self):
+            """Bot in der Gesamtanzeige mitzaehlen ja/nein (nur Anzeige im Cockpit)."""
+            if not self.authed():
+                return self.send_json({'error': 'login'}, 401)
+            try:
+                body = self.read_json()
+                app.gesamt_setzen(str(body['name']), bool(body['an']))
             except (ValueError, KeyError, TypeError, AttributeError):
                 return self.send_json({'error': 'ungültig'}, 400)
             self.send_json({'ok': True})
